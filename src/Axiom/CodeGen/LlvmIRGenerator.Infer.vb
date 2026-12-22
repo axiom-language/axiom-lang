@@ -231,7 +231,7 @@ Namespace CodeGen
                 For Each sig In _exports
                     sig.IsExported = True
                 Next
-                If _moduleKind = AxiomModuleKind.Library Then
+                If _moduleKind = AxiomModuleKind.Library OrElse _moduleKind = AxiomModuleKind.StaticLibrary Then
                     BuildExportedFunctions()
                 End If
             End If
@@ -263,9 +263,9 @@ Namespace CodeGen
                              "pass (Arr F64)/(Arr F32) buffers across the ABI and construct vectors inside the function with v4_load/v4_splat")
                     End If
                     Dim pName = If(i < sig.Declaration.Parameters.Count, sig.Declaration.Parameters(i).Name, "arg" & i.ToString())
-                    pars.Add(New AxiomApiParameter(pName, ToApiType(sig.ParameterTypes(i))))
+                    pars.Add(New AxiomApiParameter(pName, ToApiType(sig.ParameterTypes(i)), ToCApiType(sig.ParameterTypes(i))))
                 Next
-                list.Add(New AxiomApiFunction(sig.Name, sig.IRName, ToApiType(sig.ReturnType), pars))
+                list.Add(New AxiomApiFunction(sig.Name, sig.IRName, ToApiType(sig.ReturnType), pars, ToCApiType(sig.ReturnType)))
             Next
             Me.ExportedFunctions = list.AsReadOnly()
         End Sub
@@ -298,6 +298,39 @@ Namespace CodeGen
                     Return AxiomApiType.Float64
             End Select
             Return AxiomApiType.Int64
+        End Function
+
+        ''' <summary>Maps an AXIOM type to the exact C/C++ ABI type used by exported function signatures.</summary>
+        Private Function ToCApiType(t As AxType) As String
+            If t Is Nothing OrElse t.IsUnit OrElse t.IsBottom Then Return "void"
+            Select Case t.Kind
+                Case AxKind.Bool
+                    Return "bool"
+                Case AxKind.IntValue
+                    Select Case t.IRType.BitWidth
+                        Case 64 : Return "int64_t"
+                        Case 32 : Return "int32_t"
+                        Case 16 : Return "int16_t"
+                        Case 8 : Return "int8_t"
+                    End Select
+                    Return "int64_t"
+                Case AxKind.Float
+                    If t.IRType.Kind = IRTypeKind.Float32 Then Return "float"
+                    Return "double"
+                Case AxKind.Str
+                    Return "const char*"
+                Case AxKind.CharValue, AxKind.Ordering
+                    Return "int32_t"
+                Case AxKind.ArrayValue
+                    If t.ElementType IsNot Nothing AndAlso t.ElementType.IsFloat AndAlso t.ElementType.IRType.Kind = IRTypeKind.Float64 Then
+                        Return "double*"
+                    End If
+                    Return "void*"
+                Case AxKind.VectorValue
+                    Return "void*"
+                Case Else
+                    Return "void*"
+            End Select
         End Function
 
         Private Function MangleGlobal(prefix As String, name As String) As String

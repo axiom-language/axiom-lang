@@ -454,10 +454,17 @@ Namespace CodeGen
     Public NotInheritable Class AxiomApiParameter
         Public ReadOnly Property Name As String
         Public ReadOnly Property Type As AxiomApiType
+        ''' <summary>C/C++ ABI type used in generated headers (e.g. int64_t, double*, void*, const char*).</summary>
+        Public ReadOnly Property CType As String
 
         Public Sub New(name As String, type As AxiomApiType)
+            Me.New(name, type, Nothing)
+        End Sub
+
+        Public Sub New(name As String, type As AxiomApiType, cType As String)
             Me.Name = name
             Me.Type = type
+            Me.CType = If(cType, String.Empty)
         End Sub
     End Class
 
@@ -466,12 +473,19 @@ Namespace CodeGen
         Public ReadOnly Property SymbolName As String
         Public ReadOnly Property ReturnType As AxiomApiType
         Public ReadOnly Property Parameters As IReadOnlyList(Of AxiomApiParameter)
+        ''' <summary>C/C++ ABI return type used in generated headers (e.g. void, double, void*, const char*).</summary>
+        Public ReadOnly Property CReturnType As String
 
         Public Sub New(name As String, symbolName As String, returnType As AxiomApiType, parameters As IEnumerable(Of AxiomApiParameter))
+            Me.New(name, symbolName, returnType, parameters, Nothing)
+        End Sub
+
+        Public Sub New(name As String, symbolName As String, returnType As AxiomApiType, parameters As IEnumerable(Of AxiomApiParameter), cReturnType As String)
             Me.Name = name
             Me.SymbolName = symbolName
             Me.ReturnType = returnType
             Me.Parameters = New List(Of AxiomApiParameter)(If(parameters, Enumerable.Empty(Of AxiomApiParameter)())).AsReadOnly()
+            Me.CReturnType = If(cReturnType, String.Empty)
         End Sub
     End Class
 
