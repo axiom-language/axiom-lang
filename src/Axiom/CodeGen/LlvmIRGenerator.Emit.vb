@@ -832,14 +832,26 @@ Namespace CodeGen
             Dim irType = argType.IRType
             Dim acc As IRValue = args(0)
             For i As Integer = 1 To args.Count - 1
-                Dim op As IRCompareOp
-                If argType.IsFloatLane Then
-                    op = If(name = "min", IRCompareOp.OLT, IRCompareOp.OGT)
+                If argType.IsVector Then
+                    Dim op As IRCompareOp
+                    If argType.IsFloatLane Then
+                        op = If(name = "min", IRCompareOp.OLT, IRCompareOp.OGT)
+                    Else
+                        op = If(name = "min", IRCompareOp.SLT, IRCompareOp.SGT)
+                    End If
+                    Dim cmp = EmitCompare(ctx, op, acc, args(i), irType)
+                    acc = EmitSelect(ctx, cmp, acc, args(i), irType)
+                ElseIf argType.IsFloat Then
+                    ' prelude min/max use cmp (total_cmp for F64), deterministic for NaN
+                    Dim ord = EmitCompareValues(ctx, acc, args(i), argType)
+                    Dim targetTag = If(name = "min", 0, 2)
+                    Dim pickAcc = EmitCompare(ctx, IRCompareOp.EQ, ord, IRConstant.Int(targetTag, 32), IRType.I32)
+                    acc = EmitSelect(ctx, pickAcc, acc, args(i), irType)
                 Else
-                    op = If(name = "min", IRCompareOp.SLT, IRCompareOp.SGT)
+                    Dim op = If(name = "min", IRCompareOp.SLT, IRCompareOp.SGT)
+                    Dim cmp = EmitCompare(ctx, op, acc, args(i), irType)
+                    acc = EmitSelect(ctx, cmp, acc, args(i), irType)
                 End If
-                Dim cmp = EmitCompare(ctx, op, acc, args(i), irType)
-                acc = EmitSelect(ctx, cmp, acc, args(i), irType)
             Next
             Return acc
         End Function
@@ -943,7 +955,11 @@ Namespace CodeGen
             Dim args = EvalArgs(ctx, callExpr)
             Dim src = TypeOfExpr(callExpr.Arguments(0))
             If src.IsFloat Then
-                Return EmitCast(ctx, IRCastOp.FPToSI, args(0), src.IRType, IRType.I64)
+                Dim d = args(0)
+                If src.IRType.Kind = IRTypeKind.Float32 Then
+                    d = EmitCast(ctx, IRCastOp.FPExt, args(0), IRType.Float, IRType.Double)
+                End If
+                Return CallRuntime(ctx, "axm_f64_to_i64", IRType.I64, d)
             End If
             If src.IsInteger AndAlso src.IRType.BitWidth <> 64 Then
                 Dim op = If(src.IRType.BitWidth < 64, IRCastOp.SExt, IRCastOp.Trunc)

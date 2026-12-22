@@ -407,6 +407,9 @@ Namespace CodeGen
                 Case "read_all"
                     RequireStdArgCount(name, expr, 0, 0)
                     result = AxType.StrType
+                Case "bytes", "read_bytes"
+                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "Bytes values are not supported by the LLVM backend yet", "use Str / read_all (UTF-8 text) instead")
+                    result = AxType.BottomType
                 Case "rng"
                     RequireStdArgCount(name, expr, 1, 1)
                     Dim seed = InferExpr(expr.Arguments(0), scope)

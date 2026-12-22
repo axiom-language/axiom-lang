@@ -1483,19 +1483,7 @@ AXM_EXPORT int64_t axm_npr(int64_t n, int64_t k) {
 AXM_EXPORT int64_t axm_catalan(int64_t n) {
     if (n < 0) axm_trap("catalan: negative n");
     if (n == 0) return 1;
-    /* C_n = C(2n, n) / (n + 1) computed incrementally to stay within 64-bit intermediates */
-    int64_t c = 1;
-    for (int64_t i = 1; i <= n; ++i) {
-        uint64_t x = (uint64_t)(n + i);
-        uint64_t d = (uint64_t)(i + 1);
-        uint64_t g = (uint64_t)axm_gcd_i64((int64_t)x, (int64_t)d);
-        x /= g; d /= g;
-        g = (uint64_t)axm_gcd_i64((uint64_t)c, d);
-        c /= (int64_t)g; d /= g;
-        if (d != 1) c /= (int64_t)d;
-        c *= (int64_t)x;
-    }
-    return c;
+    return axm_ncr(2 * n, n) / (n + 1);
 }
 
 AXM_EXPORT int64_t axm_fib(int64_t n) {
@@ -2539,4 +2527,10 @@ AXM_EXPORT int64_t axm_read_int(void) {
         return -(int64_t)acc;
     }
     return (int64_t)acc;
+}
+
+AXM_EXPORT int64_t axm_f64_to_i64(double x) {
+    if (isnan(x) || isinf(x)) axm_trap("toInt: NaN or infinity");
+    if (x < -9223372036854775808.0 || x >= 9223372036854775808.0) axm_trap("toInt: value out of Int range");
+    return (int64_t)trunc(x);
 }
