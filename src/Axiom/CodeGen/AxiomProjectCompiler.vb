@@ -232,6 +232,15 @@ Namespace CodeGen
                                           "check that llvm-lib.exe can write '" & libFile & "'"))
                     Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, Nothing, Nothing, libRunS.ExitCode, detailS)
                 End If
+                If headerFile IsNot Nothing Then
+                    Dim headerError As String = Nothing
+                    If Not TryWriteHeader(project, irResult.ExportedFunctions, headerFile, headerError) Then
+                        allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.ProjectIoFailure,
+                                              "unable to write C/C++ header '" & headerFile & "': " & headerError,
+                                              "check the headerFile setting and output directory permissions"))
+                        Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, String.Empty, String.Empty)
+                    End If
+                End If
                 Return New AxiomProjectBuildResult With {
                     .Project = project,
                     .SourceFiles = sourceFiles.Select(Function(s) s.RelativePath).ToList().AsReadOnly(),
@@ -244,6 +253,7 @@ Namespace CodeGen
                     .StaticLibraryFile = libFile,
                     .DllFile = String.Empty,
                     .InteropFile = String.Empty,
+                    .HeaderFile = If(headerFile, String.Empty),
                     .ExportedFunctions = irResult.ExportedFunctions,
                     .LlvmExitCode = 0,
                     .LlvmErrorText = String.Empty
