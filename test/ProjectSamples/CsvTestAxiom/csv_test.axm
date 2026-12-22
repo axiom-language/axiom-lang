@@ -1,0 +1,77 @@
+; AXIOM test project for the Axiom.BCL.Csv static library.
+;
+; This project references ../../../bcl/src/Csv/Csv.axproj (outputType staticLibrary)
+; and calls its exported AXIOM API directly. It then exposes C-ABI/VB.NET friendly
+; test functions (Str/Int/Bool/(Arr F64)) that read demo/bezdekIris.csv through the
+; CSV BCL so the VB.NET consumer can verify the full AXIOM -> static lib -> AXIOM test
+; project -> VB.NET interop chain.
+
+(use io [read_file])
+(use str [fmt join])
+(use coll [len])
+(use test [assert!])
+
+(defn csv_test_row_count (path Str) -> Int
+  (csv_row_count (csv_read_file path)))
+
+(defn csv_test_col_count (path Str) -> Int
+  (csv_col_count (csv_read_file path)))
+
+(defn csv_test_cell (path Str) (row Int) (col Int) -> Str
+  (csv_cell (csv_read_file path) row col))
+
+(defn csv_test_header_line (path Str) -> Str
+  (join "|" (csv_header (csv_read_file path))))
+
+(defn csv_test_column_index (path Str) (column_name Str) -> Int
+  (csv_column_index (csv_read_file path) column_name))
+
+(defn csv_test_iris_features (path Str) (dst (Arr F64)) (max_rows Int) -> Int
+  (let ((rows (csv_read_file path))
+        (body_rows (csv_data_rows rows))
+        (n (len body_rows))
+        (limit (if (< n max_rows) n max_rows)))
+    (loop ((r 0))
+      (if (>= r limit)
+          limit
+          (let ((row (at body_rows r))
+                (base (* r 4))
+                (v0 (match (parse_f64 (at row 1)) ((Some x) x) (None 0.0)))
+                (v1 (match (parse_f64 (at row 2)) ((Some x) x) (None 0.0)))
+                (v2 (match (parse_f64 (at row 3)) ((Some x) x) (None 0.0)))
+                (v3 (match (parse_f64 (at row 4)) ((Some x) x) (None 0.0))))
+            (set! (at dst (+ base 0)) v0)
+            (set! (at dst (+ base 1)) v1)
+            (set! (at dst (+ base 2)) v2)
+            (set! (at dst (+ base 3)) v3)
+            (recur (+ r 1)))))))
+
+(defn csv_test_iris_class_counts (path Str) -> Str
+  (let ((rows (csv_read_file path))
+        (body_rows (csv_data_rows rows))
+        (labels (csv_column body_rows 5))
+        (groups (group_by (fn (s) s) labels)))
+    (join ";"
+          (map (fn (k) (fmt "{}={}" k (len (at groups k))))
+               (keys groups)))))
+
+(defn csv_test_roundtrip (path Str) (tmp_path Str) -> Bool
+  (let ((rows (csv_read_file path)))
+    (csv_write_file tmp_path rows)
+    (let ((rows2 (csv_read_file tmp_path)))
+      (= rows rows2))))
+
+(defn csv_test_bcl_selfcheck -> Bool
+  (let ((text "a,\"b,c\",\"d\"\"e\"\n1,2,\"line1\nline2\"\n"))
+    (let ((rows (csv_parse text)))
+      (and (= (csv_row_count rows) 2)
+           (and (= (csv_col_count rows) 3)
+                (and (= (csv_cell rows 0 0) "a")
+                     (and (= (csv_cell rows 0 1) "b,c")
+                          (and (= (csv_cell rows 0 2) "d\"e")
+                               (and (= (csv_cell rows 1 2) "line1\nline2")
+                                    (and (csv_is_rectangular rows)
+                                         (and (= (csv_parse (csv_encode rows)) rows)
+                                              (and (= (csv_parse_delim "1;2\n3;4" (chr 59))
+                                                      [[ "1" "2" ] [ "3" "4" ]])
+                                                   (= (csv_column_index rows "not-there") -1)))))))))))))

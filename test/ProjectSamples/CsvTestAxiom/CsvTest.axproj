@@ -1,0 +1,31 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "CsvTest",
+  "version": "1.0.0",
+  "description": "AXIOM test project consuming the Axiom.BCL.Csv static library via axproj references; exposes CSV/iris verification APIs to VB.NET.",
+  "author": "AXIOM test suite",
+  "outputType": "library",
+  "outputName": "CsvTest",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Test.Csv",
+  "interopModule": "CsvTestInterop",
+  "interopFile": "bin/CsvTestInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "csv_test_row_count",
+    "csv_test_col_count",
+    "csv_test_cell",
+    "csv_test_header_line",
+    "csv_test_column_index",
+    "csv_test_iris_features",
+    "csv_test_iris_class_counts",
+    "csv_test_roundtrip",
+    "csv_test_bcl_selfcheck"
+  ],
+  "references": [ "../../../bcl/src/Csv/Csv.axproj" ]
+}
