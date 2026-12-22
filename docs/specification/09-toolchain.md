@@ -232,3 +232,36 @@ The `axiom-bcl` repository submodule (`bcl/`) hosts AXIOM-language BCL projects 
   dotnet build demo/VbTensorDemo/VbTensorDemo.vbproj
   demo/VbTensorDemo/bin/Debug/net10.0/VbTensorDemo.exe
   ```
+
+### 9.13 AXIOM BCL — K-Means Clustering (tensor-based)
+`bcl/src/KMeans/KMeans.axproj` (`Axiom.BCL.KMeans`, `outputType: "staticLibrary"`, `references: ["../Tensor/Tensor.axproj"]`) provides K-Means clustering implemented on top of `Axiom.BCL.Tensor`.
+
+- **Tensor core**: `kmeans_dist2(x, centroids)` broadcasts `reshape(X, [n 1 d]) - reshape(C, [1 k d])`, squares and applies `sum_axis 2` to produce the `[n k]` squared-distance matrix. `kmeans_update_centroids(x, labels, k, old_centroids)` builds cluster column masks, multiplies `X` by each mask, reduces with `sum_axis 0` and scales by `1/count`; empty clusters keep their previous centroid.
+- **Initialization**: `kmeans_kmeanspp_init(x, k, seed)` implements k-means++ with a deterministic LCG PRNG (seeded by the caller).
+- **Assignment/inertia**: `kmeans_assign(x, centroids) -> (Vec Int)` selects each row's nearest centroid; `kmeans_inertia(x, centroids, labels) -> F64` sums squared distances for the labels.
+- **Fit/predict**: `kmeans_fit_tensor(x, k, max_iters, seed)` and flat-array `kmeans_fit(x_flat, n, d, k, max_iters, seed)` return `(Tuple (Vec Int) (Vec F64) F64 Int)` = (labels, centroids flat row-major, inertia, iterations). `kmeans_predict_tensor` / `kmeans_predict` assign new points to existing centroids.
+- **Debugging on Iris**: `demo/KMeansAxiom/KMeansDemo.axproj` references KMeans and DataFrame/CSV BCLs, reads `demo/bezdekIris.csv` via `df_from_csv`/`df_col_f64` (columns D1..D4), and exports fit, predict and purity APIs (purity compares cluster labels to the class column). `demo/VbKMeansDemo/VbKMeansDemo.vbproj` verifies nearest-centroid assignment, independently recomputed WCSS/inertia, purity, prediction consistency, deterministic same-seed output, and k=2 vs k=3 inertia ordering. For k=3, seed 7: inertia `78.85144142614598`, purity `0.8933333333333333`.
+- **Build/run**:
+  ```bash
+  axc build bcl/src/KMeans/KMeans.axproj
+  axc build demo/KMeansAxiom/KMeansDemo.axproj
+  dotnet build demo/VbKMeansDemo/VbKMeansDemo.vbproj
+  demo/VbKMeansDemo/bin/Debug/net10.0/VbKMeansDemo.exe
+  ```
+
+### 9.14 AXIOM BCL — Multilayer Perceptron (tensor-based)
+`bcl/src/Mlp/Mlp.axproj` (`Axiom.BCL.Mlp`, `outputType: "staticLibrary"`, `references: ["../Tensor/Tensor.axproj"]`) provides a single-hidden-layer MLP classifier built with `Axiom.BCL.Tensor` operators.
+
+- **Model**: `MlpModel = (Tuple F64Tensor F64Tensor F64Tensor F64Tensor Int)` = `(W1, b1, W2, b2, hidden_act)`; `W1 [in hidden]`, `b1 [hidden]`, `W2 [hidden out]`, `b2 [out]`, `hidden_act` 0 = tanh, 1 = sigmoid. `mlp_model_init(in_dim, hidden_dim, out_dim, hidden_act, seed)` initializes Xavier-uniform weights with a deterministic LCG PRNG and zero biases.
+- **Forward**: `mlp_forward_logits(model, x)` and `mlp_predict_proba(model, x)` compute dense layers with matmul and broadcast bias add, hidden activation, and final softmax (`[batch out]`). Accessors `mlp_w1`, `mlp_b1`, `mlp_w2`, `mlp_b2`, `mlp_hidden_act` expose the fields.
+- **Loss/labels**: `mlp_one_hot(labels, classes)`, `mlp_cross_entropy(probs, y)` (clips probabilities at 1e-12, sums `y*log(p)` and divides by batch), `mlp_loss(model, x, y)`.
+- **Prediction/metrics**: `mlp_predict(model, x) -> (Vec Int)` (row-wise argmax), `mlp_accuracy(model, x, labels) -> F64`.
+- **Training**: `mlp_train_step(model, x, y, lr)` performs one full-batch gradient-descent step: `dlogits = (probs - y)/batch`, `dW2 = a1^T @ dlogits`, `db2 = sum_axis(dlogits, 0)`, `da1 = dlogits @ W2^T`, `dz1 = da1 * act'(a1)` (tanh: `1 - a1^2`; sigmoid: `a1*(1-a1)`), `dW1 = X^T @ dz1`, `db1 = sum_axis(dz1, 0)`, followed by tensor parameter updates. `mlp_fit(model, x, y, epochs, lr)` repeats the step.
+- **Iris flow**: `demo/MlpTensorAxiom/MlpTensorDemo.axproj` reads `demo/bezdekIris.csv` through the DataFrame/CSV BCL, standardizes the four features using tensor mean/sqrt/div operators, builds a stratified 120-train / 30-test split, trains the MLP and exports metrics (train/test accuracy, initial/final loss) plus test labels, predictions and probabilities. `demo/VbMlpTensorDemo/VbMlpTensorDemo.vbproj` verifies XOR selfcheck learning, loss decrease, accuracy, confusion matrix, probability normalization/argmax and same-seed determinism. With `4 -> 16 tanh -> 3`, 600 epochs, lr 0.5, seed 42: train accuracy `0.9833333333333333`, test accuracy `0.9666666666666667`.
+- **Build/run**:
+  ```bash
+  axc build bcl/src/Mlp/Mlp.axproj
+  axc build demo/MlpTensorAxiom/MlpTensorDemo.axproj
+  dotnet build demo/VbMlpTensorDemo/VbMlpTensorDemo.vbproj
+  demo/VbMlpTensorDemo/bin/Debug/net10.0/VbMlpTensorDemo.exe
+  ```
