@@ -19,6 +19,8 @@ Namespace CodeGen
         Float
         Str
         ArrayValue
+        ''' <summary>Fixed-width SIMD vector mapped to LLVM <c>&lt;N x T&gt;</c> (lane type may be Bool for masks).</summary>
+        VectorValue
     End Enum
 
     ''' <summary>Semantic type used during LLVM IR type inference and emission.</summary>
@@ -31,15 +33,24 @@ Namespace CodeGen
         Public ReadOnly Property Kind As AxKind
         Public ReadOnly Property IRType As IRType
         Public ReadOnly Property ElementType As AxType
+        Public ReadOnly Property LaneType As AxType
+        Public ReadOnly Property LaneCount As Integer
 
-        Private Sub New(kind As AxKind, irType As IRType, Optional elementType As AxType = Nothing)
+        Private Sub New(kind As AxKind, irType As IRType, Optional elementType As AxType = Nothing, Optional laneType As AxType = Nothing, Optional laneCount As Integer = 0)
             Me.Kind = kind
             Me.IRType = irType
             Me.ElementType = elementType
+            Me.LaneType = laneType
+            Me.LaneCount = laneCount
         End Sub
 
         Public Shared Function ArrayOf(elementType As AxType) As AxType
             Return New AxType(AxKind.ArrayValue, IRType.Ptr, elementType)
+        End Function
+
+        Public Shared Function VectorOf(laneType As AxType, count As Integer) As AxType
+            If laneType Is Nothing Then Throw New ArgumentNullException(NameOf(laneType))
+            Return New AxType(AxKind.VectorValue, IRType.Vector(laneType.IRType, count), Nothing, laneType, count)
         End Function
 
         Public Shared Function IntegerType(irType As IRType) As AxType
@@ -98,6 +109,34 @@ Namespace CodeGen
             End Get
         End Property
 
+        ''' <summary>True for fixed-width SIMD vector values (including Bool-lane masks).</summary>
+        Public ReadOnly Property IsVector As Boolean
+            Get
+                Return Kind = AxKind.VectorValue
+            End Get
+        End Property
+
+        ''' <summary>True for a SIMD vector whose lanes are Bool (LLVM <c>&lt;N x i1&gt;</c>), i.e. the result of a vector comparison.</summary>
+        Public ReadOnly Property IsMask As Boolean
+            Get
+                Return Kind = AxKind.VectorValue AndAlso LaneType IsNot Nothing AndAlso LaneType.IsBool
+            End Get
+        End Property
+
+        ''' <summary>True for a SIMD vector whose lanes are numeric (IntValue or Float).</summary>
+        Public ReadOnly Property IsVectorNumeric As Boolean
+            Get
+                Return Kind = AxKind.VectorValue AndAlso LaneType IsNot Nothing AndAlso LaneType.IsNumeric
+            End Get
+        End Property
+
+        ''' <summary>True when this is either a scalar float or a float-lane SIMD vector.</summary>
+        Public ReadOnly Property IsFloatLane As Boolean
+            Get
+                Return IsFloat OrElse (IsVector AndAlso LaneType IsNot Nothing AndAlso LaneType.IsFloat)
+            End Get
+        End Property
+
         Public ReadOnly Property IsNumeric As Boolean
             Get
                 Return Kind = AxKind.IntValue OrElse Kind = AxKind.Float
@@ -112,6 +151,8 @@ Namespace CodeGen
                     Return String.Equals(IRType.ToString(), other.IRType.ToString(), StringComparison.Ordinal)
                 Case AxKind.ArrayValue
                     Return ElementType IsNot Nothing AndAlso other.ElementType IsNot Nothing AndAlso ElementType.SameAs(other.ElementType)
+                Case AxKind.VectorValue
+                    Return LaneCount = other.LaneCount AndAlso LaneType IsNot Nothing AndAlso other.LaneType IsNot Nothing AndAlso LaneType.SameAs(other.LaneType)
                 Case Else
                     Return True
             End Select
@@ -129,6 +170,8 @@ Namespace CodeGen
                     Return "Str"
                 Case AxKind.ArrayValue
                     Return "Arr " & If(ElementType Is Nothing, "?", ElementType.Describe())
+                Case AxKind.VectorValue
+                    Return "V" & LaneCount.ToString() & " " & If(LaneType Is Nothing, "?", LaneType.Describe())
                 Case AxKind.Float
                     Return If(IRType.Kind = IRTypeKind.Float32, "F32", "F64")
                 Case AxKind.IntValue

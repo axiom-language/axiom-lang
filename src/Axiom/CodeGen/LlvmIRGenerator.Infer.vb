@@ -217,8 +217,18 @@ Namespace CodeGen
                          "exported API function '" & sig.Name & "' cannot return an Arr/Vec value directly",
                          "write into a caller-provided (Arr F64) output parameter instead and return Unit or Int")
                 End If
+                If sig.ReturnType.IsVector Then
+                    Fail(sig.Declaration.Span, DiagnosticCodes.IRUnsupported,
+                         "exported API function '" & sig.Name & "' cannot return a SIMD vector directly",
+                         "write results into a caller-provided (Arr F64) output parameter with v4_store, or reduce the vector with hsum/hmax/hmin")
+                End If
                 Dim pars As New List(Of AxiomApiParameter)()
                 For i As Integer = 0 To sig.ParameterTypes.Count - 1
+                    If sig.ParameterTypes(i).IsVector Then
+                        Fail(sig.Declaration.Span, DiagnosticCodes.IRUnsupported,
+                             "exported API function '" & sig.Name & "' cannot expose SIMD vector parameter '" & If(i < sig.Declaration.Parameters.Count, sig.Declaration.Parameters(i).Name, "arg" & i.ToString()) & "' across the C ABI",
+                             "pass (Arr F64)/(Arr F32) buffers across the ABI and construct vectors inside the function with v4_load/v4_splat")
+                    End If
                     Dim pName = If(i < sig.Declaration.Parameters.Count, sig.Declaration.Parameters(i).Name, "arg" & i.ToString())
                     pars.Add(New AxiomApiParameter(pName, ToApiType(sig.ParameterTypes(i))))
                 Next
@@ -234,6 +244,9 @@ Namespace CodeGen
                     Return AxiomApiType.Boolean
                 Case AxKind.Str
                     Return AxiomApiType.Utf8String
+                Case AxKind.VectorValue
+                    Fail(If(_forms.Count > 0, _forms(0).Span, DummySpan()), DiagnosticCodes.IRUnsupported,
+                         "SIMD vectors cannot cross the exported C ABI directly", "use (Arr F64) buffers and v4_load/v4_store inside exported functions")
                 Case AxKind.ArrayValue
                     If t.ElementType IsNot Nothing AndAlso t.ElementType.IsFloat AndAlso t.ElementType.IRType.Kind = IRTypeKind.Float64 Then
                         Return AxiomApiType.F64Array
@@ -310,14 +323,30 @@ Namespace CodeGen
                     Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one element type argument", "example: (Arr F64)")
                 End If
                 Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of " & app.Name & " for " & context)
-                If elem.IsArray OrElse elem.IsVoid Then
+                If elem.IsArray OrElse elem.IsVector OrElse elem.IsVoid Then
                     Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " element type must be a scalar value type", "supported element types: Int/fixed integers, F32, F64, Bool, Str")
                 End If
                 Return AxType.ArrayOf(elem)
             End If
 
+            If app IsNot Nothing Then
+                Dim laneCount As Integer = 0
+                Dim simdSuffix As String = Nothing
+                If TryParseSimdVectorHead(app.Name, laneCount, simdSuffix) AndAlso simdSuffix Is Nothing Then
+                    If app.Arguments.Count <> 1 Then
+                        Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one lane type argument", "examples: (V4 F64), (V8 F32), (V4 I32), (V4 Bool)")
+                    End If
+                    Dim lane = ResolveType(app.Arguments(0), app.Arguments(0).Span, "lane type of " & app.Name & " for " & context)
+                    If Not (lane.IsNumeric OrElse lane.IsBool) Then
+                        Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " lane type must be Bool or a scalar numeric type, found " & lane.Describe(),
+                             "supported SIMD lane types: F64, F32, I64/U64, I32/U32, I16/U16, I8/U8, Bool (mask)")
+                    End If
+                    Return AxType.VectorOf(lane, laneCount)
+                End If
+            End If
+
             Fail(span, DiagnosticCodes.IRUnsupported, "this type form is not supported by the LLVM backend for " & context,
-                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit, (Arr T), (Vec T)")
+                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit, (Arr T), (Vec T), (V2/V4/V8/V16 T)")
             Return AxType.BottomType
         End Function
 
@@ -496,6 +525,9 @@ Namespace CodeGen
                      "first-class function values/closures are not supported yet")
             End If
 
+            Dim simdResult As AxType = Nothing
+            If TryInferSimdCall(name, expr, scope, simdResult) Then Return simdResult
+
             Select Case name
                 Case "+", "-", "*"
                     Return InferArithmetic(name, expr, scope)
@@ -534,7 +566,7 @@ Namespace CodeGen
                     Dim argT = InferExpr(expr.Arguments(0), scope)
                     EnsureAssignable(AxType.BoolType, argT, expr.Arguments(0).Span, "assert! condition")
                     Return AxType.UnitType
-                Case "pow", "gcd", "lcm", "sqrt", "floor", "ceil", "round", "trunc", "exp", "log", "sin", "cos", "tan", "total_cmp", "nan?"
+                Case "pow", "gcd", "lcm", "floor", "ceil", "round", "trunc", "exp", "log", "sin", "cos", "tan", "total_cmp", "nan?"
                     Fail(expr.Span, DiagnosticCodes.IRUnsupported, "builtin '" & name & "' is not supported by the LLVM backend yet", "only the current backend subset is available")
             End Select
 
@@ -569,11 +601,13 @@ Namespace CodeGen
             Dim t As AxType = Nothing
             For Each arg In expr.Arguments
                 Dim at = InferExpr(arg, scope)
-                If Not at.IsNumeric Then Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "argument of '" & name & "' must be numeric, found " & at.Describe(), Nothing)
+                If Not IsSimdScalarOrVector(at) Then
+                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "argument of '" & name & "' must be numeric or a numeric SIMD vector, found " & at.Describe(), Nothing)
+                End If
                 If t Is Nothing Then
                     t = at
                 ElseIf Not t.SameAs(at) Then
-                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "mixed numeric types in '" & name & "': " & t.Describe() & " and " & at.Describe(), "the LLVM backend requires all operands to have the same type")
+                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "mixed numeric types in '" & name & "': " & t.Describe() & " and " & at.Describe(), "the LLVM backend requires all operands to have the same type; use a splat builtin to broadcast scalars")
                 End If
             Next
             Return t
@@ -583,9 +617,11 @@ Namespace CodeGen
             If expr.Arguments.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "/ requires exactly two arguments", Nothing)
             Dim a = InferExpr(expr.Arguments(0), scope)
             Dim b = InferExpr(expr.Arguments(1), scope)
-            If Not (a.IsFloat AndAlso b.IsFloat) Then
+            Dim aFloat = a.IsFloat OrElse (a.IsVector AndAlso a.LaneType IsNot Nothing AndAlso a.LaneType.IsFloat)
+            Dim bFloat = b.IsFloat OrElse (b.IsVector AndAlso b.LaneType IsNot Nothing AndAlso b.LaneType.IsFloat)
+            If Not (aFloat AndAlso bFloat) Then
                 Fail(expr.Span, DiagnosticCodes.IRUnsupported,
-                     "exact rational division '/' is only supported for F32/F64 by the LLVM backend",
+                     "exact rational division '/' is only supported for F32/F64 (scalar or SIMD float vector) by the LLVM backend",
                      "write (toF64 a) / (toF64 b) for floating point, or use (div a b) / (mod a b) for integer Euclidean division")
             End If
             EnsureAssignable(a, b, expr.Arguments(1).Span, "right operand of '/'")
@@ -596,6 +632,10 @@ Namespace CodeGen
             If expr.Arguments.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly two arguments", Nothing)
             Dim a = InferExpr(expr.Arguments(0), scope)
             Dim b = InferExpr(expr.Arguments(1), scope)
+            If a.IsVector OrElse b.IsVector Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, name & " on SIMD vectors is not supported by the LLVM backend",
+                     "use F32/F64 SIMD vector arithmetic with '/', or extract lanes with at and use scalar " & name)
+            End If
             If Not a.IsInteger OrElse Not b.IsInteger Then
                 Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires integer operands", Nothing)
             End If
@@ -608,7 +648,7 @@ Namespace CodeGen
             Dim t As AxType = Nothing
             For Each arg In expr.Arguments
                 Dim at = InferExpr(arg, scope)
-                If Not at.IsNumeric Then Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, name & " requires numeric arguments", Nothing)
+                If Not IsSimdScalarOrVector(at) Then Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, name & " requires numeric or numeric SIMD vector arguments, found " & at.Describe(), Nothing)
                 If t Is Nothing Then
                     t = at
                 Else
@@ -621,7 +661,7 @@ Namespace CodeGen
         Private Function InferUnaryNumeric(name As String, expr As CallExprNode, scope As InferScope) As AxType
             If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly one argument", Nothing)
             Dim t = InferExpr(expr.Arguments(0), scope)
-            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires a numeric argument", Nothing)
+            If Not IsSimdScalarOrVector(t) Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires a numeric or numeric SIMD vector argument, found " & t.Describe(), Nothing)
             Return t
         End Function
 
@@ -641,6 +681,18 @@ Namespace CodeGen
                     EnsureAssignable(t, at, arg.Span, "chained comparison '" & name & "'")
                 End If
             Next
+
+            If t.IsVector Then
+                If expr.Arguments.Count <> 2 Then
+                    Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "SIMD comparison '" & name & "' requires exactly two operands",
+                         "SIMD comparisons return a mask vector; combine masks with vsel instead of chaining")
+                End If
+                If Not t.IsVectorNumeric Then
+                    Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "comparison '" & name & "' requires numeric SIMD lanes, found " & t.Describe(),
+                         "extract mask lanes with (at mask index) to inspect them")
+                End If
+                Return AxType.VectorOf(AxType.BoolType, t.LaneCount)
+            End If
 
             If t.Kind = AxKind.Str Then
                 Fail(expr.Span, DiagnosticCodes.IRUnsupported, "comparison '" & name & "' on Str is not supported by the LLVM backend yet", "compare Int/Bool/F64 values")
@@ -667,13 +719,21 @@ Namespace CodeGen
         Private Function InferToF64(expr As CallExprNode, scope As InferScope) As AxType
             If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires exactly one argument", Nothing)
             Dim t = InferExpr(expr.Arguments(0), scope)
-            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires a numeric argument", Nothing)
+            If t.IsVector Then
+                If Not t.IsVectorNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires a numeric argument, found " & t.Describe(), Nothing)
+                Return AxType.VectorOf(AxType.FloatType(IRType.Double), t.LaneCount)
+            End If
+            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires a numeric argument, found " & t.Describe(), Nothing)
             Return AxType.FloatType(IRType.Double)
         End Function
 
         Private Function InferToInt(expr As CallExprNode, scope As InferScope) As AxType
             If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "toInt requires exactly one argument", Nothing)
             Dim t = InferExpr(expr.Arguments(0), scope)
+            If t.IsVector Then
+                Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "toInt on SIMD vectors is not supported by the LLVM backend",
+                     "convert scalar lanes with (at v i), or use toF64/toF32 for vector conversions")
+            End If
             If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toInt requires a numeric argument", Nothing)
             Return AxType.IntegerType(IRType.I64)
         End Function
@@ -750,12 +810,33 @@ Namespace CodeGen
 
         Private Function InferAt(expr As AtExprNode, scope As InferScope) As AxType
             If expr.Arguments.Count <> 2 Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at on Arr/Vec currently requires exactly (at array index)",
-                     "only one-dimensional (Arr F64) / (Vec F64) indexing is supported by the LLVM backend")
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at currently requires exactly (at array index) or (at vector lane)",
+                     "only one-dimensional (Arr F64) / (Vec F64) indexing and constant SIMD lane access are supported by the LLVM backend")
             End If
             Dim arrType = InferExpr(expr.Arguments(0), scope)
+            If arrType.IsVector Then
+                Dim laneExpr = expr.Arguments(1)
+                Dim laneIndex As Integer = 0
+                Dim laneLiteral = TryCast(laneExpr, IntegerLiteralExprNode)
+                If laneLiteral Is Nothing Then
+                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch,
+                         "at on a SIMD vector requires a compile-time integer literal lane index",
+                         "use a constant lane index in [0, " & (arrType.LaneCount - 1).ToString() & "]")
+                End If
+                Dim laneType = InferExpr(laneExpr, scope)
+                If Not laneType.IsInteger Then
+                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch, "SIMD lane index must be an integer literal, found " & laneType.Describe(), Nothing)
+                End If
+                If laneLiteral.Value < 0 OrElse laneLiteral.Value > arrType.LaneCount - 1 Then
+                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch,
+                         "SIMD lane index " & laneLiteral.RawText & " is out of range for a " & arrType.LaneCount.ToString() & "-lane vector",
+                         "use a constant lane index in [0, " & (arrType.LaneCount - 1).ToString() & "]")
+                End If
+                laneIndex = CInt(laneLiteral.Value)
+                Return arrType.LaneType
+            End If
             If Not arrType.IsArray Then
-                Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "at currently supports only Arr/Vec arrays, found " & arrType.Describe(),
+                Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "at currently supports only Arr/Vec arrays and SIMD vectors, found " & arrType.Describe(),
                      "pass a caller-provided (Arr F64) parameter and index it with (at arr index)")
             End If
             Dim idxType = InferExpr(expr.Arguments(1), scope)
