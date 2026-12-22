@@ -174,3 +174,17 @@ The `axiom-bcl` repository submodule (`bcl/`) hosts AXIOM-language BCL projects 
   1. `axc build bcl/src/Csv/Csv.axproj` → `bcl/src/Csv/bin/Axiom.BCL.Csv.lib` (+ `.ll`, `.obj`);
   2. an AXIOM project (e.g. `test/ProjectSamples/CsvTestAxiom/CsvTest.axproj`) lists `"references": ["../../../bcl/src/Csv/Csv.axproj"]`, calls `csv_read_file`/`csv_cell`/etc. directly, and may export its own C-ABI test APIs (`library` output + `generateInterop`) for VB.NET consumers;
   3. referenced static libraries are auto-rebuilt if missing/stale and linked into the referencing project's DLL/archive; no BCL source files need to be copied.
+
+### 9.10 AXIOM BCL — DataFrame
+`bcl/src/DataFrame/DataFrame.axproj` (`Axiom.BCL.DataFrame`, `outputType: "staticLibrary"`) provides an R-like DataFrame built entirely in AXIOM on top of the CSV BCL (`references: ["../Csv/Csv.axproj"]`).
+
+- **Representation**: `DataFrame = (Tuple (Vec Str) (Vec (Vec Str)))` — ordered column names (field 0) and row-major text data rows (field 1), always rectangular. Manipulation functions return new independent DataFrames (value semantics).
+- **API**: construction/CSV IO (`df_new`, `df_from_table`, `df_from_csv`, `df_from_csv_delim`, `df_from_csv_text`, `df_from_csv_text_delim`, `df_to_table`, `df_to_csv`, `df_to_csv_delim`, `df_to_csv_text`, `df_to_csv_text_delim`); metadata/access (`df_nrow`, `df_ncol`, `df_colnames`, `df_rows`, `df_col_index`, `df_has_col`, `df_col`, `df_col_by_name`, `df_row`, `df_cell`, `df_cell_by_name`); typed columns (`df_col_f64`, `df_col_f64_by_name`, `df_col_int`, `df_col_int_by_name`); numeric summaries (`df_col_sum_f64`, `df_col_mean_f64`, `df_col_min_f64`, `df_col_max_f64`); manipulation (`df_select`, `df_drop_col`, `df_rename_col`, `df_mutate_col`, `df_mutate_f64`, `df_filter`, `df_arrange_f64`, `df_arrange_str`, `df_head`, `df_slice_rows`); grouping (`df_group_count`, `df_group_mean_f64`, returning derived DataFrames). Malformed numeric cells/unknown columns/mismatched column lengths trap deterministically.
+- **Demo/test**: `demo/DataFrameAxiom/DataFrameDemo.axproj` references the DataFrame BCL and exports VB-friendly test APIs; `demo/VbDataFrameDemo/VbDataFrameDemo.vbproj` reads `demo/bezdekIris.csv` through those APIs and verifies shape/metadata, cell access, column means/sums, `df_filter`, `df_select`, `df_arrange_f64`, `df_group_count`, `df_group_mean_f64`, CSV write/read roundtrip, and constructor/manipulation self-checks.
+- **Build/run**:
+  ```bash
+  axc build bcl/src/DataFrame/DataFrame.axproj
+  axc build demo/DataFrameAxiom/DataFrameDemo.axproj
+  dotnet build demo/VbDataFrameDemo/VbDataFrameDemo.vbproj
+  demo/VbDataFrameDemo/bin/Debug/net10.0/VbDataFrameDemo.exe
+  ```

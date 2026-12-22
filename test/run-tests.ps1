@@ -604,6 +604,67 @@ try {
     if (Test-Path $csvDotnetTemp) { Remove-Item $csvDotnetTemp -Recurse -Force }
 }
 
+# 12d. AXIOM BCL DataFrame static library + DataFrame AXIOM demo project + VB.NET DataFrame test.
+$bclDfDir = Join-Path $here "..\bcl\src\DataFrame"
+$bclDfProj = Join-Path $bclDfDir "DataFrame.axproj"
+$bclDfBin = Join-Path $bclDfDir "bin"
+$dfDemoDir = Join-Path $here "..\demo\DataFrameAxiom"
+$dfDemoProj = Join-Path $dfDemoDir "DataFrameDemo.axproj"
+$dfDemoBin = Join-Path $dfDemoDir "bin"
+$vbDfDir = Join-Path $here "..\demo\VbDataFrameDemo"
+$vbDfProj = Join-Path $vbDfDir "VbDataFrameDemo.vbproj"
+$dfDotnetTemp = Join-Path $here "tmp_dataframe_dotnet"
+try {
+    if (Test-Path $bclDfBin) { Remove-Item $bclDfBin -Recurse -Force }
+    if (Test-Path $dfDemoBin) { Remove-Item $dfDemoBin -Recurse -Force }
+    if (Test-Path (Join-Path $vbDfDir "bin")) { Remove-Item (Join-Path $vbDfDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbDfDir "obj")) { Remove-Item (Join-Path $vbDfDir "obj") -Recurse -Force }
+    if (Test-Path $dfDotnetTemp) { Remove-Item $dfDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $dfDotnetTemp -Force | Out-Null
+
+    # 1) DataFrame BCL static library (references the CSV BCL static library transitively).
+    $r = Invoke-Axc @("build", $bclDfProj, "--diags=json")
+    Check "BCL DataFrame static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL DataFrame build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL DataFrame sources" ((@($j.sources) -join ",") -eq "dataframe.axm")
+    Check "BCL DataFrame outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL DataFrame emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule))
+    $bclDfIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL DataFrame IR exports df APIs" ($bclDfIrText -like '*define dso_local ptr @axm_fn_df_from_csv*' -and $bclDfIrText -like '*define dso_local ptr @axm_fn_df_select*' -and $bclDfIrText -like '*define dso_local ptr @axm_fn_df_group_mean_f64*')
+
+    # 2) DataFrame demo AXIOM project references the DataFrame BCL and exposes APIs to VB.NET.
+    $r = Invoke-Axc @("build", $dfDemoProj, "--diags=json")
+    Check "DataFrame demo AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "DataFrame demo AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "DataFrame demo AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "DataFrame demo exports 15 APIs" (@($j.exports).Count -eq 15)
+    $dfDemoIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "DataFrame demo IR declares referenced BCL functions" ($dfDemoIrText -like '*declare ptr @axm_fn_df_from_csv*' -and $dfDemoIrText -like '*declare ptr @axm_fn_df_filter*' -and $dfDemoIrText -like '*declare ptr @axm_fn_df_from_csv_text*')
+    $dfInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "DataFrame demo VB interop APIs" ($dfInteropText -like "*Public Function df_demo_filter_class(path As String, class_name As String, dst As Double(), max_rows As Long) As Long*" -and $dfInteropText -like "*Public Function df_demo_group_mean_csv(path As String, group_col As Long, value_col As Long) As String*")
+
+    # 3) VB.NET demo exercises DataFrame operations on demo/bezdekIris.csv.
+    $dotnetExe = (Get-Command dotnet).Source
+    $dfBuild = Invoke-Cmd $dotnetExe @("build", $vbDfProj, "-v", "minimal", "--nologo", "-m:1") $here $dfDotnetTemp
+    Check "VB DataFrame demo builds" ($dfBuild.ExitCode -eq 0)
+    if ($dfBuild.ExitCode -ne 0) {
+        Write-Host $dfBuild.StdOut
+        Write-Host $dfBuild.StdErr
+    } else {
+        $dfExe = Join-Path $vbDfDir "bin\Debug\net10.0\VbDataFrameDemo.exe"
+        Check "VB DataFrame demo exe exists" (Test-Path $dfExe)
+        if (Test-Path $dfExe) {
+            $dfRun = Invoke-Cmd $dfExe @() $vbDfDir $dfDotnetTemp
+            Check "VB DataFrame demo exits 0" ($dfRun.ExitCode -eq 0)
+            Check "VB DataFrame demo checks pass" ($dfRun.StdOut -like "*DataFrame demo checks: 72, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $dfDotnetTemp) { Remove-Item $dfDotnetTemp -Recurse -Force }
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
