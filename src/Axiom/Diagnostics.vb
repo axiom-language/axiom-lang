@@ -189,7 +189,7 @@ Namespace Syntax
             Return sb.ToString()
         End Function
 
-        Friend Shared Function DiagnosticJson(d As AxiomDiagnostic) As String
+        Public Shared Function DiagnosticJson(d As AxiomDiagnostic) As String
             Dim sb As New StringBuilder()
             sb.Append("{")
             sb.Append("""file"":").Append(JsonString(d.FileName)).Append(",")
