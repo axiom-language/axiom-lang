@@ -162,7 +162,7 @@ Public NotInheritable Class VbInteropGenerator
         Dim fnIndent = baseIndent + 1
         Dim usedLocal As New HashSet(Of String)(paramNames, StringComparer.OrdinalIgnoreCase)
         Dim rawArgs As New List(Of String)()
-        Dim stringLocals As New List(Of String)()
+        Dim cleanupLines As New List(Of String)()
         For i As Integer = 0 To publicParams.Count - 1
             Dim p = publicParams(i)
             Dim argName = paramNames(i)
@@ -171,38 +171,42 @@ Public NotInheritable Class VbInteropGenerator
                     Dim localName = MakeUniqueVbName("__axm_arg" & i.ToString(), "__axm_arg", usedLocal)
                     AppendLine(sb, fnIndent, "Dim " & localName & " As Byte = If(" & argName & ", CByte(1), CByte(0))")
                     rawArgs.Add(localName)
+                Case AxiomApiType.F64Array
+                    AppendLine(sb, fnIndent, "If " & argName & " Is Nothing Then Throw New ArgumentNullException(NameOf(" & argName & "))")
+                    Dim handleName = MakeUniqueVbName("__axm_pin" & i.ToString(), "__axm_pin", usedLocal)
+                    Dim ptrName = MakeUniqueVbName("__axm_arg" & i.ToString(), "__axm_arg", usedLocal)
+                    AppendLine(sb, fnIndent, "Dim " & handleName & " As GCHandle = GCHandle.Alloc(" & argName & ", GCHandleType.Pinned)")
+                    AppendLine(sb, fnIndent, "Dim " & ptrName & " As IntPtr = " & handleName & ".AddrOfPinnedObject()")
+                    rawArgs.Add(ptrName)
+                    cleanupLines.Add("If " & handleName & ".IsAllocated Then " & handleName & ".Free()")
                 Case AxiomApiType.Utf8String
                     Dim localName = MakeUniqueVbName("__axm_arg" & i.ToString(), "__axm_arg", usedLocal)
                     AppendLine(sb, fnIndent, "Dim " & localName & " As IntPtr = If(" & argName & " Is Nothing, IntPtr.Zero, Marshal.StringToCoTaskMemUTF8(" & argName & "))")
                     rawArgs.Add(localName)
-                    stringLocals.Add(localName)
+                    cleanupLines.Add("If " & localName & " <> IntPtr.Zero Then Marshal.FreeCoTaskMem(" & localName & ")")
                 Case Else
                     rawArgs.Add(argName)
             End Select
         Next
         Dim rawCall = rawName & "(" & String.Join(", ", rawArgs) & ")"
-        Dim hasStringParam = stringLocals.Count > 0
+        Dim hasCleanup = cleanupLines.Count > 0
 
         Select Case fn.ReturnType
             Case AxiomApiType.Void
-                If hasStringParam Then
+                If hasCleanup Then
                     AppendLine(sb, fnIndent, "Try")
                     AppendLine(sb, fnIndent + 1, rawCall)
-                    AppendLine(sb, fnIndent, "Finally")
-                    AppendFreeStrings(sb, fnIndent + 1, stringLocals)
-                    AppendLine(sb, fnIndent, "End Try")
+                    AppendCleanups(sb, fnIndent, cleanupLines)
                 Else
                     AppendLine(sb, fnIndent, rawCall)
                 End If
             Case AxiomApiType.Boolean
-                If hasStringParam Then
+                If hasCleanup Then
                     Dim localRet = MakeUniqueVbName("__axm_ret", "__axm_ret", usedLocal)
                     AppendLine(sb, fnIndent, "Dim " & localRet & " As Byte")
                     AppendLine(sb, fnIndent, "Try")
                     AppendLine(sb, fnIndent + 1, localRet & " = " & rawCall)
-                    AppendLine(sb, fnIndent, "Finally")
-                    AppendFreeStrings(sb, fnIndent + 1, stringLocals)
-                    AppendLine(sb, fnIndent, "End Try")
+                    AppendCleanups(sb, fnIndent, cleanupLines)
                     AppendLine(sb, fnIndent, "Return " & localRet & " <> 0")
                 Else
                     AppendLine(sb, fnIndent, "Return (" & rawCall & ") <> 0")
@@ -210,27 +214,25 @@ Public NotInheritable Class VbInteropGenerator
             Case AxiomApiType.Utf8String
                 Dim localRet = MakeUniqueVbName("__axm_ret", "__axm_ret", usedLocal)
                 AppendLine(sb, fnIndent, "Dim " & localRet & " As IntPtr")
-                If hasStringParam Then
+                If hasCleanup Then
                     AppendLine(sb, fnIndent, "Try")
                     AppendLine(sb, fnIndent + 1, localRet & " = " & rawCall)
-                    AppendLine(sb, fnIndent, "Finally")
-                    AppendFreeStrings(sb, fnIndent + 1, stringLocals)
-                    AppendLine(sb, fnIndent, "End Try")
+                    AppendCleanups(sb, fnIndent, cleanupLines)
                 Else
                     AppendLine(sb, fnIndent, localRet & " = " & rawCall)
                 End If
                 AppendLine(sb, fnIndent, "If " & localRet & " = IntPtr.Zero Then Return Nothing")
                 AppendLine(sb, fnIndent, "Return Marshal.PtrToStringUTF8(" & localRet & ")")
+            Case AxiomApiType.F64Array
+                AppendLine(sb, fnIndent, "Throw New NotSupportedException(""Array return values are not supported by generated interop"")")
             Case Else
-                If hasStringParam Then
+                If hasCleanup Then
                     Dim vtype = VbRawType(fn.ReturnType)
                     Dim localRet = MakeUniqueVbName("__axm_ret", "__axm_ret", usedLocal)
                     AppendLine(sb, fnIndent, "Dim " & localRet & " As " & vtype)
                     AppendLine(sb, fnIndent, "Try")
                     AppendLine(sb, fnIndent + 1, localRet & " = " & rawCall)
-                    AppendLine(sb, fnIndent, "Finally")
-                    AppendFreeStrings(sb, fnIndent + 1, stringLocals)
-                    AppendLine(sb, fnIndent, "End Try")
+                    AppendCleanups(sb, fnIndent, cleanupLines)
                     AppendLine(sb, fnIndent, "Return " & localRet)
                 Else
                     AppendLine(sb, fnIndent, "Return " & rawCall)
@@ -244,10 +246,12 @@ Public NotInheritable Class VbInteropGenerator
         End If
     End Sub
 
-    Private Shared Sub AppendFreeStrings(sb As StringBuilder, indent As Integer, stringLocals As List(Of String))
-        For Each localName In stringLocals
-            AppendLine(sb, indent, "If " & localName & " <> IntPtr.Zero Then Marshal.FreeCoTaskMem(" & localName & ")")
+    Private Shared Sub AppendCleanups(sb As StringBuilder, indent As Integer, cleanupLines As List(Of String))
+        AppendLine(sb, indent, "Finally")
+        For Each line In cleanupLines
+            AppendLine(sb, indent + 1, line)
         Next
+        AppendLine(sb, indent, "End Try")
     End Sub
 
     Private Shared Function VbPublicType(t As AxiomApiType) As String
@@ -260,6 +264,7 @@ Public NotInheritable Class VbInteropGenerator
             Case AxiomApiType.Float32 : Return "Single"
             Case AxiomApiType.Boolean : Return "Boolean"
             Case AxiomApiType.Utf8String : Return "String"
+            Case AxiomApiType.F64Array : Return "Double()"
             Case Else : Return "Void"
         End Select
     End Function
@@ -268,6 +273,7 @@ Public NotInheritable Class VbInteropGenerator
         Select Case t
             Case AxiomApiType.Boolean : Return "Byte"
             Case AxiomApiType.Utf8String : Return "IntPtr"
+            Case AxiomApiType.F64Array : Return "IntPtr"
             Case Else : Return VbPublicType(t)
         End Select
     End Function
