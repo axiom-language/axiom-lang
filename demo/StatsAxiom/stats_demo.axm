@@ -1,0 +1,89 @@
+; AXIOM statistics demo project: uses Axiom.BCL.Stats (t-tests, p-values, BH FDR)
+; together with the existing Axiom.BCL.DataFrame / Axiom.BCL.Csv APIs to read
+; demo/bezdekIris.csv and expose VB.NET-friendly numeric test APIs.
+
+(use coll [vec len push! range])
+(use math [sqrt exp log abs])
+
+; --- direct t-distribution p-value check ------------------------------------
+
+(defn stats_demo_pvalues (t_stat F64) (df F64) (dst (Arr F64)) -> Bool
+  (set! (at dst 0) (stats_t_pvalue_two_sided t_stat df))
+  (set! (at dst 1) (stats_t_pvalue_one_sided t_stat df))
+  true)
+
+; --- Stats BCL CSV-group helper (uses DataFrame/CSV BCL internally) ---------
+
+(defn stats_demo_t_test_csv (path Str) (value_col Int) (group_col Int)
+                            (group_a Str) (group_b Str) (equal_var Bool) (dst (Arr F64)) -> Bool
+  (let ((res (stats_t_test_csv_groups path value_col group_col group_a group_b equal_var)))
+    (set! (at dst 0) (at res 0))
+    (set! (at dst 1) (at res 1))
+    (set! (at dst 2) (at res 2))
+    true))
+
+; --- explicit DataFrame API + Stats BCL: 4 feature t-tests between 2 groups -
+
+(defn stats_demo_feature_ttests (path Str) (group_a Str) (group_b Str)
+                                (equal_var Bool) (dst (Arr F64)) -> Int
+  (let ((df (df_from_csv path))
+        (sub_a (df_filter df (fn (row) (= (at row 5) group_a))))
+        (sub_b (df_filter df (fn (row) (= (at row 5) group_b)))))
+    (loop ((col 1))
+      (if (> col 4)
+          12
+          (let ((res (stats_t_test_ind (df_col_f64 sub_a col) (df_col_f64 sub_b col) equal_var)))
+            (let ((base (* (- col 1) 3)))
+              (set! (at dst (+ base 0)) (at res 0))
+              (set! (at dst (+ base 1)) (at res 1))
+              (set! (at dst (+ base 2)) (at res 2))
+              (recur (+ col 1))))))))
+
+; --- one-sample t-test on a DataFrame column --------------------------------
+
+(defn stats_demo_one_sample (path Str) (col Int) (mu F64) (dst (Arr F64)) -> Bool
+  (let ((xs (df_col_f64 (df_from_csv path) col)))
+    (let ((res (stats_t_test_one_sample xs mu)))
+      (set! (at dst 0) (at res 0))
+      (set! (at dst 1) (at res 1))
+      (set! (at dst 2) (at res 2))
+      true)))
+
+; --- paired t-test between two DataFrame columns ----------------------------
+
+(defn stats_demo_paired (path Str) (col_a Int) (col_b Int) (dst (Arr F64)) -> Bool
+  (let ((df (df_from_csv path)))
+    (let ((res (stats_t_test_paired (df_col_f64 df col_a) (df_col_f64 df col_b))))
+      (set! (at dst 0) (at res 0))
+      (set! (at dst 1) (at res 1))
+      (set! (at dst 2) (at res 2))
+      true)))
+
+; --- 12 pairwise t-tests (3 class pairs x 4 features) + BH FDR --------------
+
+(defn stats_demo_pairwise_fdr (path Str) (equal_var Bool) (dst (Arr F64)) -> Int
+  (let ((df (df_from_csv path))
+        (pairs [["Iris-setosa" "Iris-versicolor"]
+                ["Iris-setosa" "Iris-virginica"]
+                ["Iris-versicolor" "Iris-virginica"]]))
+    (let ((pvals (Vec F64) (vec)))
+      (for (pair pairs)
+        (let ((ga (at pair 0))
+              (gb (at pair 1)))
+          (for (col (range 1 5))
+            (let ((res (stats_t_test_df_groups df col 5 ga gb equal_var)))
+              (push! pvals (at res 1))))))
+      (let ((qvals (stats_fdr_bh pvals)))
+        (for (i (range 0 12))
+          (set! (at dst i) (at pvals i))
+          (set! (at dst (+ 12 i)) (at qvals i)))
+        12))))
+
+; --- FDR adjustment on a caller-supplied p-value array ----------------------
+
+(defn stats_demo_fdr (pvalues_in (Arr F64)) (count Int) (dst (Arr F64)) -> Int
+  (let ((pvals (for_collect (i (range 0 count)) (at pvalues_in i))))
+    (let ((qvals (stats_fdr_bh pvals)))
+      (for (i (range 0 count))
+        (set! (at dst i) (at qvals i)))
+      count)))

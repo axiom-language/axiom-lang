@@ -1,0 +1,29 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "StatsDemo",
+  "version": "1.0.0",
+  "description": "AXIOM statistics demo/test project: consumes Axiom.BCL.Stats (t-tests + BH FDR) and the existing DataFrame/CSV BCL APIs to test bezdekIris.csv, exporting VB.NET-friendly test APIs.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "StatsDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.Stats",
+  "interopModule": "StatsDemoInterop",
+  "interopFile": "bin/StatsDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "stats_demo_pvalues",
+    "stats_demo_t_test_csv",
+    "stats_demo_feature_ttests",
+    "stats_demo_one_sample",
+    "stats_demo_paired",
+    "stats_demo_pairwise_fdr",
+    "stats_demo_fdr"
+  ],
+  "references": [ "../../bcl/src/Stats/Stats.axproj" ]
+}

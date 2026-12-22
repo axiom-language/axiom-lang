@@ -138,7 +138,9 @@ Namespace CodeGen
                     Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), Nothing)
                 End If
                 referenceLibraries.Add(Path.Combine(refProject.ResolveOutputDirectory(), refProject.OutputName & ".lib"))
-                If Not CollectReferenceFunctions(refProject, externalFunctions, externalNames, allDiags) Then
+                Dim visitedRefs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+                visitedRefs.Add(Path.GetFullPath(refFull))
+                If Not CollectReferenceFunctions(refProject, externalFunctions, externalNames, allDiags, visitedRefs, True) Then
                     Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), Nothing)
                 End If
             Next
@@ -348,7 +350,8 @@ Namespace CodeGen
             Return False
         End Function
 
-        Private Shared Function CollectReferenceFunctions(refProject As AxiomProject, externalFunctions As List(Of AxiomExternalFunction), externalNames As HashSet(Of String), allDiags As List(Of AxiomDiagnostic)) As Boolean
+        Private Shared Function CollectReferenceFunctions(refProject As AxiomProject, externalFunctions As List(Of AxiomExternalFunction), externalNames As HashSet(Of String),
+                                                          allDiags As List(Of AxiomDiagnostic), visitedRefs As HashSet(Of String), isDirect As Boolean) As Boolean
             Dim bag As New DiagnosticBag(refProject.ProjectFile)
             Dim sources = AxiomProjectLoader.DiscoverSources(refProject, bag)
             If bag.HasErrors OrElse sources.Count = 0 Then
@@ -374,6 +377,26 @@ Namespace CodeGen
                     Return False
                 End If
                 If Not CollectReferenceDefns(parsed.Program.Forms, exportFilter, sf.RelativePath, externalFunctions, externalNames, allDiags) Then Return False
+            Next
+            ' Transitively expose exported functions of projects referenced by this library (BCL layering),
+            ' so a referencing project only needs to list the top-level BCL project.
+            For Each depEntry In refProject.References
+                Dim depFull As String
+                Try
+                    depFull = refProject.ResolveProjectPath(depEntry)
+                Catch ex As Exception
+                    allDiags.Add(MakeDiag(refProject.ProjectFile, DiagnosticCodes.ProjectMetadataInvalid,
+                                          "invalid transitive reference '" & depEntry & "' in '" & refProject.Name & "': " & ex.Message, Nothing))
+                    Return False
+                End Try
+                Dim depKey = Path.GetFullPath(depFull)
+                If Not visitedRefs.Add(depKey) Then Continue For
+                Dim depLoad = AxiomProjectLoader.LoadProject(depFull)
+                If Not depLoad.Success Then
+                    allDiags.AddRange(depLoad.Diagnostics)
+                    Return False
+                End If
+                If Not CollectReferenceFunctions(depLoad.Project, externalFunctions, externalNames, allDiags, visitedRefs, False) Then Return False
             Next
             Return True
         End Function

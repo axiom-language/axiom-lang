@@ -665,6 +665,67 @@ try {
     if (Test-Path $dfDotnetTemp) { Remove-Item $dfDotnetTemp -Recurse -Force }
 }
 
+# 12e. AXIOM BCL Stats static library (t-tests + BH FDR) + Stats AXIOM demo + VB.NET statistical test.
+$bclStDir = Join-Path $here "..\bcl\src\Stats"
+$bclStProj = Join-Path $bclStDir "Stats.axproj"
+$bclStBin = Join-Path $bclStDir "bin"
+$stDemoDir = Join-Path $here "..\demo\StatsAxiom"
+$stDemoProj = Join-Path $stDemoDir "StatsDemo.axproj"
+$stDemoBin = Join-Path $stDemoDir "bin"
+$vbStDir = Join-Path $here "..\demo\VbStatsDemo"
+$vbStProj = Join-Path $vbStDir "VbStatsDemo.vbproj"
+$stDotnetTemp = Join-Path $here "tmp_stats_dotnet"
+try {
+    if (Test-Path $bclStBin) { Remove-Item $bclStBin -Recurse -Force }
+    if (Test-Path $stDemoBin) { Remove-Item $stDemoBin -Recurse -Force }
+    if (Test-Path (Join-Path $vbStDir "bin")) { Remove-Item (Join-Path $vbStDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbStDir "obj")) { Remove-Item (Join-Path $vbStDir "obj") -Recurse -Force }
+    if (Test-Path $stDotnetTemp) { Remove-Item $stDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $stDotnetTemp -Force | Out-Null
+
+    # 1) Stats BCL static library (transitively references DataFrame and CSV BCL static libraries).
+    $r = Invoke-Axc @("build", $bclStProj, "--diags=json")
+    Check "BCL Stats static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL Stats build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL Stats sources" ((@($j.sources) -join ",") -eq "stats.axm")
+    Check "BCL Stats outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL Stats emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule))
+    $bclStIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL Stats IR exports t-test/FDR APIs" ($bclStIrText -like '*define dso_local ptr @axm_fn_stats_t_test_student*' -and $bclStIrText -like '*define dso_local ptr @axm_fn_stats_fdr_bh*' -and $bclStIrText -like '*define dso_local double @axm_fn_stats_t_pvalue_two_sided*')
+
+    # 2) Stats demo AXIOM project uses Stats BCL + DataFrame/CSV BCL and exposes APIs to VB.NET.
+    $r = Invoke-Axc @("build", $stDemoProj, "--diags=json")
+    Check "Stats demo AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "Stats demo AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "Stats demo AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "Stats demo exports 7 APIs" (@($j.exports).Count -eq 7)
+    $stDemoIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "Stats demo IR declares BCL functions" ($stDemoIrText -like '*declare ptr @axm_fn_df_from_csv*' -and $stDemoIrText -like '*declare ptr @axm_fn_stats_t_test_ind*' -and $stDemoIrText -like '*declare ptr @axm_fn_stats_t_test_df_groups*')
+    $stInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "Stats demo VB interop APIs" ($stInteropText -like "*Public Function stats_demo_t_test_csv(path As String, value_col As Long, group_col As Long, group_a As String, group_b As String, equal_var As Boolean, dst As Double()) As Boolean*" -and $stInteropText -like "*Public Function stats_demo_pairwise_fdr(path As String, equal_var As Boolean, dst As Double()) As Long*")
+
+    # 3) VB.NET demo tests t-tests and BH FDR on demo/bezdekIris.csv through the AXIOM APIs.
+    $dotnetExe = (Get-Command dotnet).Source
+    $stBuild = Invoke-Cmd $dotnetExe @("build", $vbStProj, "-v", "minimal", "--nologo", "-m:1") $here $stDotnetTemp
+    Check "VB Stats demo builds" ($stBuild.ExitCode -eq 0)
+    if ($stBuild.ExitCode -ne 0) {
+        Write-Host $stBuild.StdOut
+        Write-Host $stBuild.StdErr
+    } else {
+        $stExe = Join-Path $vbStDir "bin\Debug\net10.0\VbStatsDemo.exe"
+        Check "VB Stats demo exe exists" (Test-Path $stExe)
+        if (Test-Path $stExe) {
+            $stRun = Invoke-Cmd $stExe @() $vbStDir $stDotnetTemp
+            Check "VB Stats demo exits 0" ($stRun.ExitCode -eq 0)
+            Check "VB Stats demo checks pass" ($stRun.StdOut -like "*Stats BCL demo checks: 84, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $stDotnetTemp) { Remove-Item $stDotnetTemp -Recurse -Force }
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
