@@ -34,15 +34,7 @@ Namespace Syntax
             sb.Append(",""diags"":[")
             For i As Integer = 0 To Diagnostics.Count - 1
                 If i > 0 Then sb.Append(",")
-                ' Reuse the diagnostic bag's parser through a temporary bag to keep one JSON implementation.
-                Dim one As New DiagnosticBag(If(Diagnostics(i).FileName, "<memory>"))
-                one.AddError(Diagnostics(i).Code, Diagnostics(i).Span, Diagnostics(i).Message, Diagnostics(i).Hint)
-                Dim fragment = one.ToJson(True)
-                Dim startIndex = fragment.IndexOf("""file""", StringComparison.Ordinal)
-                Dim endIndex = fragment.LastIndexOf("]", StringComparison.Ordinal)
-                If startIndex >= 0 AndAlso endIndex > startIndex Then
-                    sb.Append(fragment.Substring(startIndex, endIndex - startIndex))
-                End If
+                sb.Append(DiagnosticBag.DiagnosticJson(Diagnostics(i)))
             Next
             sb.Append("]}")
             Return sb.ToString()
@@ -78,10 +70,6 @@ Namespace Syntax
 
             Dim program As New ProgramNode(forms, programSpan)
             Return New ParseResult(program, bag.Items, tokens)
-        End Function
-
-        Public Shared Function ParseTokens(tokens As IReadOnlyList(Of Token), Optional fileName As String = "<memory>") As ParseResult
-            Throw New NotSupportedException("Use Parse(source) to tokenize and parse source text.")
         End Function
 
         Private Function ParseProgramForms() As List(Of AstNode)
@@ -645,6 +633,11 @@ Namespace Syntax
                 Return New ErrorExprNode("invalid for binder", list.Span)
             End If
             Dim pattern = ParsePattern(binder.Items(0))
+            If Not IsIrrefutablePattern(pattern) Then
+                Report(DiagnosticCodes.InvalidPattern, pattern.Span,
+                       "for binder pattern must be irrefutable",
+                       "use a variable, _, a tuple of irrefutable patterns, or (as name irrefutable-pattern)")
+            End If
             Dim collection = ParseExpr(binder.Items(1))
             Dim body As New List(Of ExprNode)()
             For i As Integer = 2 To list.Items.Count - 1
@@ -664,6 +657,11 @@ Namespace Syntax
                 Return New ErrorExprNode("invalid for_collect binder", list.Span)
             End If
             Dim pattern = ParsePattern(binder.Items(0))
+            If Not IsIrrefutablePattern(pattern) Then
+                Report(DiagnosticCodes.InvalidPattern, pattern.Span,
+                       "for_collect binder pattern must be irrefutable",
+                       "use a variable, _, a tuple of irrefutable patterns, or (as name irrefutable-pattern)")
+            End If
             Dim collection = ParseExpr(binder.Items(1))
             Dim body = ParseExpr(list.Items(2))
             Return New ForCollectExprNode(pattern, collection, body, list.Span)
@@ -1033,6 +1031,23 @@ Namespace Syntax
         Private Shared Function IsSymbolicAtom(node As SExpr, text As String) As Boolean
             Dim tok = AtomToken(node)
             Return tok IsNot Nothing AndAlso tok.Kind = TokenKind.SymbolicIdentifier AndAlso String.Equals(tok.Text, text, StringComparison.Ordinal)
+        End Function
+
+        Private Shared Function IsIrrefutablePattern(pattern As PatternNode) As Boolean
+            Dim wildcard = TryCast(pattern, WildcardPatternNode)
+            If wildcard IsNot Nothing Then Return True
+            Dim variable = TryCast(pattern, VariablePatternNode)
+            If variable IsNot Nothing Then Return True
+            Dim asPattern = TryCast(pattern, AsPatternNode)
+            If asPattern IsNot Nothing Then Return IsIrrefutablePattern(asPattern.Pattern)
+            Dim tuplePattern = TryCast(pattern, TuplePatternNode)
+            If tuplePattern IsNot Nothing Then
+                For Each element In tuplePattern.Elements
+                    If Not IsIrrefutablePattern(element) Then Return False
+                Next
+                Return True
+            End If
+            Return False
         End Function
     End Class
 

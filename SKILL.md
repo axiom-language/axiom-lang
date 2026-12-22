@@ -116,7 +116,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
   (Some t)
   None)
 ; Imports: canonical square-bracket form only; (use module *) imports everything
-(use coll [vec push! at len tuple])
+(use coll [vec push! len tuple])
 (use algo *)
 ; Qualified reference is available once the module is used
 (use str [join])
@@ -157,7 +157,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 (for_collect (x xs) (* x x))
 (for_collect (_ (range 0 n)) (vec m 0))   ; the key idiom for producing n independent objects!
 ; while: condition evaluated before each iteration; loop state must be a Ref, read with (at r)
-(let ((a (vec n 0)) (i (ref 0)))          ; requires (use coll [vec at])
+(let ((a (vec n 0)) (i (ref 0)))          ; requires (use coll [vec])
   (while (< (at i) n)
     (set! (at a (at i)) 0)
     (set! (at i) (+ (at i) 1))))
@@ -227,7 +227,7 @@ Function values are not printable (`str`/`print` on a function is a compile erro
 | `wrap+` `wrap-` `wrap*` | Wrapping arithmetic for fixed-width integers (mod 2^width) | |
 **Fixed-width integers**: `(+ 1i64 1i64)` traps on overflow; `neg`/`abs` on the minimum value trap; `div`/`mod` `minInt div -1` traps; use `(wrap+ a b)` when wrapping semantics are wanted. Conversions `toI8 ... toU64` trap if out of range.
 ## 7. Standard Library Quick Reference
-**Rules**: prelude is auto-imported; other modules need `use module [names]` or `use module *`. Operators used as values are binary (`+ : (-> T T T)`), so `(fold + 0 xs)` is valid; unary negation is `neg` (or `(- x)`). Signatures use `T`, `K`, `V`, `A`, `B`, `Acc`, `Elem` as type variables. Only `Int`/`Rat` mix (promotes to `Rat`); no other implicit numeric mix. Types used with `=`, `cmp`, `Map`/`Set` keys/elements, `sort`, or ordered traversal must be comparable; function types and opaque handles are compile errors there. `!` functions return `Unit` unless stated otherwise (`pop!`/`pop_front!`/`pop_back!` return `(Opt T)`; `heap_pop!` returns `T`).
+**Rules**: prelude is auto-imported; other modules need `use module [names]` or `use module *`. `at` and `set!` are core forms (Section 6), always available and never imported — never put them in a `use` list. Operators used as values are binary (`+ : (-> T T T)`), so `(fold + 0 xs)` is valid; unary negation is `neg` (or `(- x)`). Signatures use `T`, `K`, `V`, `A`, `B`, `Acc`, `Elem` as type variables. Only `Int`/`Rat` mix (promotes to `Rat`); no other implicit numeric mix. Types used with `=`, `cmp`, `Map`/`Set` keys/elements, `sort`, or ordered traversal must be comparable; function types and opaque handles are compile errors there. `!` functions return `Unit` unless stated otherwise (`pop!`/`pop_front!`/`pop_back!` return `(Opt T)`; `heap_pop!` returns `T`).
 ### Prelude (auto-imported)
 | Function / form | Signature | Semantics / traps |
 |---|---|---|
@@ -411,13 +411,13 @@ Function values are not printable (`str`/`print` on a function is a compile erro
 (use io [read_int read_ints])
 (let ((n (read_int)) (xs (read_ints))) ...)
 ; 1-D DP table
-(use coll [vec at])
+(use coll [vec])
 (let ((dp (vec (+ n 1) 0)))
   (set! (at dp 0) 1)
   ...)
 ; 2-D DP table: must use for_collect to produce n【independent】rows
 ; ✗ (vec n (vec m 0)) — all n rows share the same inner Vec!
-(use coll [vec at range])                 ; for_collect is a form, not an import
+(use coll [vec range])                   ; for_collect is a form, not an import
 (let ((dp (for_collect (_ (range 0 n)) (vec m 0))))
   (set! (at dp i j) 5))
 ; Summation
@@ -464,6 +464,7 @@ Function values are not printable (`str`/`print` on a function is a compile erro
 | Continuing to use `v` after `(sort v)` | `(let ((w (sort v))) ...)` | `sort` returns a new sequence |
 | Initializing `Vec Int` with `inf` | Large-integer sentinel `(def big Int 1000000000000000000)` | `inf` is F64 |
 | `(use coll vec)` | `(use coll [vec])` | Square-bracket import form is canonical |
+| `(use coll [at])` | `(use coll [vec])` | `at` is a core form, never imported |
 | `(use io [])` omitted before `println` | `(use io [println])` | IO functions are in the `io` module |
 | `(read_line)` treated as `Str` | Handle `(Opt Str)` | `read_line` returns `None` at EOF |
 | `(pop! v)` treated as element | Handle `(Opt T)` | `pop!` returns `Opt T` (None if empty) |
@@ -494,7 +495,7 @@ Check each item; output code only when all pass:
 ```
 ### 11.2 0-1 Knapsack
 ```lisp
-(use coll [vec at range])
+(use coll [vec range])
 (defn knapsack (n Int) (cap Int) (ws (Vec Int)) (vs (Vec Int)) -> Int
   (let ((dp (vec (+ cap 1) 0)))
     (for (i (range 0 n))
@@ -520,7 +521,7 @@ Check each item; output code only when all pass:
 ```
 ### 11.4 Dijkstra
 ```lisp
-(use coll [vec at tuple])
+(use coll [vec tuple])
 (use algo [heap heap_push! heap_pop! heap_len])
 (def big Int 1000000000000000000)  ; sentinel: Int is unbounded, so it never overflows
 (defn dijkstra (n Int) (adj (Vec (Vec (Tuple Int Int)))) (s Int) -> (Vec Int)

@@ -306,7 +306,7 @@ Function values are not printable (`str`/`print` on a function is a compile erro
 | `(if c a b)` | Ternary; both branches must have the same type and both must be present | `(if (< x 0) 0 x)` |
 | `(when c e...)` | Conditional execution, returns `Unit` | `(when (even? x) (println x))` |
 | `(let ((x e) (y T e)) body...)` | **Sequential** binding, immutable | `(let ((n (read_int))) (* n n))` |
-| `(fn (x T) (y) -> R body)` | Anonymous function; parameter/return types optionally annotated | `(fn (x) (* x x))` |
+| `(fn ((x T) y) -> R body...)` | Anonymous function: one parameter list; each parameter is `x` or `(x T)`; `-> R` optional | `(fn (x) (* x x))` |
 | `(loop ((i 0) (acc 1)) body)` | Tail-recursive loop; `recur` guarantees TCO | See below |
 | `(recur e...)` | Only in `loop` tail position (5.1); arity must match | |
 | `(for (pat coll) body...)` | Iteration, returns `Unit`; `pat` must be irrefutable | `(for (i (range 0 n)) ...)` |
@@ -334,6 +334,7 @@ Guarded patterns are **not counted toward coverage** during exhaustiveness check
 ## 7. Standard Library
 **Visibility and naming rules**
 - Prelude names (7.1) are always visible. Every other function/type must be imported: `(use module [name...])` or `(use module *)`. The square-bracket form is the canonical syntax; the old flat form is not accepted.
+- `at` and `set!` are **core forms** (Section 3 / Section 6), always available and never imported; do not put them in `use` lists (a `use` list accepts only lowercase value identifiers).
 - `module::name` is a qualified reference to a binding of a `use`d module; both the qualified name and the imported unqualified name are available.
 - Within one file, prelude names, imported names, and top-level `def`/`defn` names share one value namespace. Duplicate/conflicting names are compile errors (no silent override). Importing the same name from the same module twice is deduplicated. Importing the same name from two different modules is a compile error; use the qualified name and import a different binding, or use selective import lists.
 - Operators used as values take their binary form: `+ : (-> T T T)`; unary negation is `neg`. `(- x)` is unary minus, `(- a b ...)` is left-associative subtraction.
@@ -371,7 +372,7 @@ Guarded patterns are **not counted toward coverage** during exhaustiveness check
 | Fixed-width conversions | `toI8 toI16 toI32 toI64 toU8 toU16 toU32 toU64 : (-> T T')` | `T` is `Int` or any fixed-width integer; out-of-range value traps; `toX` from the same type is identity. |
 
 ### 7.2 `coll` — Collections
-`Map` is constructed with the literal `{}` / `{k1 v1 ...}` (there is no `(map ...)` constructor; `map` is the higher-order function). Map literal keys are evaluated left-to-right; duplicate keys keep the last value.
+`Map` is constructed with the literal `{}` / `{k1 v1 ...}` (there is no `(map ...)` constructor; `map` is the higher-order function). Map literal keys are evaluated left-to-right; duplicate keys keep the last value. `at` in the access table is a core form (not imported); the other names in these tables are `coll` exports.
 **Construction**
 | Function | Signature | Semantics and boundaries |
 |---|---|---|
@@ -554,7 +555,7 @@ Opaque handle types (`Dsu`, `Heap T`, `Deque T`, `SegTree T`, `Fenwick T`, `Grap
 ## 8. Example Programs
 ### 8.1 Longest Increasing Subsequence (O(n log n))
 ```lisp
-(use coll [vec push! at len lower_bound])
+(use coll [vec push! len lower_bound])
 (defn lis (xs (Vec Int)) -> Int
   (let ((tails (Vec Int) (vec)))
     (for (x xs)
@@ -566,7 +567,7 @@ Opaque handle types (`Dsu`, `Heap T`, `Deque T`, `SegTree T`, `Fenwick T`, `Grap
 ```
 ### 8.2 0-1 Knapsack
 ```lisp
-(use coll [vec range at])
+(use coll [vec range])
 (defn knapsack (n Int) (cap Int) (ws (Vec Int)) (vs (Vec Int)) -> Int
   (let ((dp (vec (+ cap 1) 0)))
     (for (i (range 0 n))
@@ -600,7 +601,7 @@ Opaque handle types (`Dsu`, `Heap T`, `Deque T`, `SegTree T`, `Fenwick T`, `Grap
 ```
 ### 8.5 Dijkstra
 ```lisp
-(use coll [vec push! at len tuple])
+(use coll [vec push! len tuple])
 (use algo [heap heap_push! heap_pop! heap_len])
 (def big Int 1000000000000000000)  ; Int sentinel: unbounded Int never overflows
 (defn dijkstra (n Int) (adj (Vec (Vec (Tuple Int Int)))) (s Int) -> (Vec Int)
