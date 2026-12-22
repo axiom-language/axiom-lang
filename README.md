@@ -19,8 +19,11 @@ Therefore, every rule in AXIOM corresponds to a specific LLM failure mode:
 | Macros / metaprogramming make source diverge from execution | **No user macros**; the core forms are the entire syntax |
 | Ambiguous standard library / boundary behavior | Every exported function has a **type signature and boundary semantics** (Section 7); canonical output form is specified (Section 5.6) |
 | Error messages that cannot be auto-repaired | Diagnostics are emitted as **JSON** with stable error codes and repair hints |
+
 In one sentence: **AXIOM's source code is its AST.** The parser is only 200 lines, the language has no ambiguities, and the compiler never has to guess.
+
 ---
+
 ## 1. Language Overview
 - **Paradigm**: statically typed, expression-oriented, strict evaluation (call-by-value), with local mutable state permitted.
 - **Syntax**: S-expressions (Lisp family). Parentheses `()` are the only structural delimiter.
