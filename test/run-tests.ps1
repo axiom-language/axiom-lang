@@ -913,6 +913,43 @@ try {
     if (Test-Path $mlDotnetTemp) { Remove-Item $mlDotnetTemp -Recurse -Force }
 }
 
+# 12i. C/C++ header generation for AXIOM static libraries.
+$tnProjH = Join-Path $here "..\bcl\src\Tensor\Tensor.axproj"
+$csvProjH = Join-Path $here "..\bcl\src\Csv\Csv.axproj"
+$dfProjH = Join-Path $here "..\bcl\src\DataFrame\DataFrame.axproj"
+
+$r = Invoke-Axc @("build", $tnProjH, "--diags=json")
+Check "header: Tensor BCL build exit 0" ($r.ExitCode -eq 0)
+$j = Convert-Json $r.StdOut
+$tnHeader = [string]$j.outputs.header
+Check "header: Tensor BCL reports header output" ($j.ok -eq $true -and -not [string]::IsNullOrEmpty($tnHeader) -and (Test-Path $tnHeader))
+Check "header: Tensor header filename" ([System.IO.Path]::GetFileName($tnHeader) -eq "Axiom.BCL.Tensor.h")
+if (Test-Path $tnHeader) {
+    $hdrText = [System.IO.File]::ReadAllText($tnHeader)
+    Check "header: Tensor guard/includes/extern C" ($hdrText.Contains("#ifndef AXIOM_BCL_TENSOR_H") -and $hdrText.Contains("#include <stdbool.h>") -and $hdrText.Contains("#include <stdint.h>") -and $hdrText.Contains("extern ""C"" {"))
+    Check "header: Tensor C ABI prototypes (f64)" ($hdrText.Contains("void* axm_fn_tensor_f64_add(void* a, void* b);") -and $hdrText.Contains("double axm_fn_tensor_f64_item(void* a);") -and $hdrText.Contains("const char* axm_fn_tensor_f64_dtype(void* a);"))
+    Check "header: Tensor C ABI prototypes (f32/scalar params)" ($hdrText.Contains("void* axm_fn_tensor_f32_matmul(void* a, void* b);") -and $hdrText.Contains("void* axm_fn_tensor_f64_arange(double start, double stop, double step);"))
+}
+$r = Invoke-Axc @("build", $csvProjH, "--diags=json")
+Check "header: Csv BCL build exit 0" ($r.ExitCode -eq 0)
+$j = Convert-Json $r.StdOut
+$csvHeader = [string]$j.outputs.header
+Check "header: Csv BCL reports header output" ($j.ok -eq $true -and -not [string]::IsNullOrEmpty($csvHeader) -and (Test-Path $csvHeader))
+if (Test-Path $csvHeader) {
+    $csvHdrText = [System.IO.File]::ReadAllText($csvHeader)
+    Check "header: Csv prototypes map Str/Char/pointer" ($csvHdrText.Contains("void* axm_fn_csv_parse_delim(const char* text, int32_t delim);") -and $csvHdrText.Contains("const char* axm_fn_csv_encode(void* rows);"))
+}
+
+$r = Invoke-Axc @("build", $dfProjH, "--diags=json")
+Check "header: DataFrame BCL build exit 0" ($r.ExitCode -eq 0)
+$j = Convert-Json $r.StdOut
+$dfHeader = [string]$j.outputs.header
+Check "header: DataFrame BCL reports header output" ($j.ok -eq $true -and -not [string]::IsNullOrEmpty($dfHeader) -and (Test-Path $dfHeader))
+if (Test-Path $dfHeader) {
+    $dfHdrText = [System.IO.File]::ReadAllText($dfHeader)
+    Check "header: DataFrame prototypes map string/opaque pointers" ($dfHdrText.Contains("void* axm_fn_df_from_csv(const char* path);") -and $dfHdrText.Contains("void* axm_fn_df_col_f64(void* df, int64_t col);") -and $dfHdrText.Contains("const char* axm_fn_df_to_csv_text(void* df);"))
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
