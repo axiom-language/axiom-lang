@@ -477,7 +477,8 @@ Namespace CodeGen
         End Function
 
         Private Function EmitCompare(ctx As FunctionContext, op As IRCompareOp, left As IRValue, right As IRValue, operandType As IRType) As IRRegister
-            Dim reg = NewRegister(ctx, IRType.I1, "cmp")
+            Dim resultType = If(operandType.Kind = IRTypeKind.Vector, IRType.Vector(IRType.I1, operandType.Count), IRType.I1)
+            Dim reg = NewRegister(ctx, resultType, "cmp")
             Dim inst As New IRCompareInstruction(op, left, right, operandType) With {.Result = reg}
             ctx.CurrentBlock.Add(inst)
             Return reg
@@ -514,8 +515,9 @@ Namespace CodeGen
 
         Private Function EmitSelect(ctx As FunctionContext, condition As IRValue, trueValue As IRValue, falseValue As IRValue, valueType As IRType) As IRRegister
             Dim reg = NewRegister(ctx, valueType, "sel")
+            Dim condTypeName = If(condition.Type, IRType.I1).ToString()
             Dim typeName = valueType.ToString()
-            Dim text = "%" & reg.Name & " = select i1 " & condition.ToString() &
+            Dim text = "%" & reg.Name & " = select " & condTypeName & " " & condition.ToString() &
                        ", " & typeName & " " & trueValue.ToString() &
                        ", " & typeName & " " & falseValue.ToString()
             ctx.CurrentBlock.Add(New IRRawInstruction(text))
