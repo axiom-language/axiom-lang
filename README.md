@@ -652,13 +652,13 @@ An optional **trap-elimination** analysis: rejects any expression that could pos
 ### 9.3 LLVM Backend (Implemented Subset)
 The current `Axiom.LLVM` backend (in `Axiom.vbproj`, through `VisualStudio.NET5.vbproj`'s LLVM wrapper) parses AXIOM, infers backend types, lowers the AST to `IRModule`/`IRFunction`/`IRInstruction` objects, renders IR text, verifies it via `LLVM-C.dll`, and links an x64 executable with the LLVM toolchain in `C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc\bin` (override with `LLVM_BIN_DIR`/`LLVM_HOME` or `llvmBinDir`).
 Supported today:
-- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Str`, `Unit`.
+- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Str`, `Unit`, and caller-provided one-dimensional arrays `(Arr T)` / `(Vec T)` (lowered to `ptr`; `T` is a scalar type; `(Arr F64)` is supported in interop APIs as `Double()`).
 - Forms: top-level `defn`, `def`, `use`, `module` (flattened; `use` is ignored), `let`, `if`, `when`, `cond`, `and`/`or` (short-circuit), `loop`/`recur`, `while`, `for` over `(range ...)` (step must be a non-zero integer literal), top-level expressions, and zero-argument `main` entry convention.
-- Expressions/builtins: literals, local/global/function references, direct calls, `+ - *` (same numeric type), `/` (F32/F64 only), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons on Int/F64/Bool, `not`/`xor`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`, `assert!`.
+- Expressions/builtins: literals, local/global/function references, direct calls, `+ - *` (same numeric type), `/` (F32/F64 only), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons on Int/F64/Bool, `not`/`xor`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`, `assert!`, array element read `(at arr index)` and write `(set! (at arr index) value)`.
 - Runtime helpers use only non-varargs C runtime `putchar`/`getchar` and `abort`; no external AXIOM runtime library is required.
 Limitations (reported as structured `G0001`/`G0003` diagnostics):
 - `Int` is not yet arbitrary precision (64-bit native); `Rat`, `F64` printing, `pow`, `sqrt`/transcendentals, and fixed-width overflow traps are not implemented.
-- `data`/constructors/`match`, closures/`fn` expressions, `Vec`/`Map`/`Set`/`Ref`/collections, `at`/`set!`, `for_collect`, and most collection/string standard-library functions are not yet lowered; `data` declarations are explicitly rejected with `G0001`.
+- `data`/constructors/`match`, closures/`fn` expressions, `Map`/`Set`/`Ref`/collection literals, `for_collect`, local array allocation, array length/bounds checks, multi-dimensional indexing, and most collection/string standard-library functions are not yet lowered; `data` declarations are explicitly rejected with `G0001`. `Arr`/`Vec` values are caller-provided flat buffers; an index out of range is a raw memory access (callers must pass valid bounds).
 - Full HM type inference, name/shadowing checks, exhaustiveness checks, and `--safe` trap elimination remain roadmap work; the backend performs its own expression-level type checking.
 ### 9.4 AXIOM Project Files (`*.axproj`) and VB.NET Interop
 An AXIOM library project is a JSON file (`*.axproj`, vbproj-style metadata) placed in the folder containing its `.axm` sources. Build it with:
@@ -708,7 +708,17 @@ Public Function add(a As Long, b As Long) As Long
     Return __axm_raw_axm_fn_add(a, b)
 End Function
 ```
-- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures.
+- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures. Interop array parameters `(Arr F64)` / `(Vec F64)` become `Double()` in the generated VB wrapper (pinned with `GCHandle` for the duration of the native call; raw ABI is `IntPtr`).
+### 9.5 Demo: PCA Dimensionality Reduction
+- `demo/PcaAxiom/PcaDemo.axproj` + `demo/PcaAxiom/pca.axm`: AXIOM library implementing generic covariance PCA (feature means, covariance matrix, Jacobi eigendecomposition with Newton-based square root, descending eigenvalue order, explained variance ratios, loadings and scores) over caller-provided `(Arr F64)` buffers. Exported API:
+  `pca_fit(samples (Arr F64), n Int, d Int, k Int, scores (Arr F64), loadings (Arr F64), means (Arr F64), explained (Arr F64), eigenvalues (Arr F64), workspace (Arr F64)) -> Unit`.
+- `demo/VbPcaDemo/VbPcaDemo.vbproj` + `Program.vb`: VB.NET demo referencing the generated `PcaDemoInterop.vb` and `PcaDemo.dll`; reads `demo/bezdekIris.csv` (150 rows, D1..D4 features), calls `PcaDemoInterop.pca_fit`, prints means, eigenvalues, explained-variance contributions (PC1 ≈ 92.46%, PC2 ≈ 5.31%, cumulative 97.77%), loadings, 2D PCA scores (PC1/PC2), and verifies Iris PCA ratios, orthonormal loadings, and score variance identities.
+- Build/run:
+  ```bash
+  axc build demo/PcaAxiom/PcaDemo.axproj
+  dotnet build demo/VbPcaDemo/VbPcaDemo.vbproj
+  demo/VbPcaDemo/bin/Debug/net10.0/VbPcaDemo.exe
+  ```
 ---
 ## 10. Compiler Implementation Roadmap
 | Stage | Content | Deliverable |

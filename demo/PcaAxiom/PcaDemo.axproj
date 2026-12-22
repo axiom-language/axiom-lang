@@ -1,0 +1,20 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "PcaDemo",
+  "version": "1.0.0",
+  "description": "PCA dimensionality reduction library written in AXIOM (Jacobi eigendecomposition, native x64 LLVM build).",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "PcaDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.Pca",
+  "interopModule": "PcaDemoInterop",
+  "interopFile": "bin/PcaDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [ "pca_fit" ]
+}

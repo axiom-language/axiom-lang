@@ -234,7 +234,7 @@ Namespace CodeGen
                     Return AxiomApiType.Boolean
                 Case AxKind.Str
                     Return AxiomApiType.Utf8String
-                Case AxKind.Array
+                Case AxKind.ArrayValue
                     If t.ElementType IsNot Nothing AndAlso t.ElementType.IsFloat AndAlso t.ElementType.IRType.Kind = IRTypeKind.Float64 Then
                         Return AxiomApiType.F64Array
                     End If

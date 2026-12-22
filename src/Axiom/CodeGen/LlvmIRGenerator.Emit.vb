@@ -70,6 +70,19 @@ Namespace CodeGen
             Return IRConstant.Zero(t)
         End Function
 
+        Private Shared Function FloatConstant(value As Double, t As IRType) As IRConstant
+            Dim text = value.ToString("R", CultureInfo.InvariantCulture)
+            If Not text.Contains(".") Then
+                Dim e = text.IndexOfAny(New Char() {"E"c, "e"c})
+                If e >= 0 Then
+                    text = text.Substring(0, e) & ".0" & text.Substring(e)
+                Else
+                    text &= ".0"
+                End If
+            End If
+            Return New IRConstant(t, text)
+        End Function
+
         Private Function GetStringGlobal(text As String) As String
             Dim value = If(text, String.Empty)
             Dim existing As String = Nothing
@@ -561,7 +574,7 @@ Namespace CodeGen
 
             Dim dl = TryCast(expr, DecimalLiteralExprNode)
             If dl IsNot Nothing Then
-                Return IRConstant.Float(dl.Value, t.IRType)
+                Return FloatConstant(dl.Value, t.IRType)
             End If
 
             Dim sl = TryCast(expr, StringLiteralExprNode)
@@ -706,7 +719,7 @@ Namespace CodeGen
 
             If name = "-" AndAlso args.Count = 1 Then
                 If isFloat Then
-                    Return EmitBinary(ctx, IRBinaryOp.FSub, IRConstant.Float(0.0, irType), args(0), irType)
+                    Return EmitBinary(ctx, IRBinaryOp.FSub, FloatConstant(0.0, irType), args(0), irType)
                 Else
                     Return EmitBinary(ctx, IRBinaryOp.[Sub], IRConstant.Int(0, irType.BitWidth), args(0), irType)
                 End If
@@ -777,7 +790,7 @@ Namespace CodeGen
             Dim argType = TypeOfExpr(callExpr.Arguments(0))
             Dim irType = argType.IRType
             Dim x = args(0)
-            Dim zero As IRValue = If(argType.IsFloat, CType(IRConstant.Float(0.0, irType), IRValue), CType(IRConstant.Int(0, irType.BitWidth), IRValue))
+            Dim zero As IRValue = If(argType.IsFloat, CType(FloatConstant(0.0, irType), IRValue), CType(IRConstant.Int(0, irType.BitWidth), IRValue))
             Dim isNeg As IRCompareOp = If(argType.IsFloat, IRCompareOp.OLT, IRCompareOp.SLT)
             If name = "neg" Then
                 Return EmitBinary(ctx, If(argType.IsFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)

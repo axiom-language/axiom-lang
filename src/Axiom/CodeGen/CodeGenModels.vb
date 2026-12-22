@@ -14,17 +14,17 @@ Namespace CodeGen
     Friend Enum AxKind
         Unit
         Bottom
-        Integer
+        IntValue
         Bool
         Float
         Str
-        Array
+        ArrayValue
     End Enum
 
     ''' <summary>Semantic type used during LLVM IR type inference and emission.</summary>
     Friend NotInheritable Class AxType
-        Public Shared ReadOnly UnitType As New AxType(AxKind.Unit, Nothing)
-        Public Shared ReadOnly BottomType As New AxType(AxKind.Bottom, Nothing)
+        Public Shared ReadOnly UnitType As New AxType(AxKind.Unit, IRType.Void)
+        Public Shared ReadOnly BottomType As New AxType(AxKind.Bottom, IRType.Void)
         Public Shared ReadOnly BoolType As New AxType(AxKind.Bool, IRType.I1)
         Public Shared ReadOnly StrType As New AxType(AxKind.Str, IRType.Ptr)
 
@@ -39,7 +39,7 @@ Namespace CodeGen
         End Sub
 
         Public Shared Function ArrayOf(elementType As AxType) As AxType
-            Return New AxType(AxKind.Array, IRType.Ptr, elementType)
+            Return New AxType(AxKind.ArrayValue, IRType.Ptr, elementType)
         End Function
 
         Public Shared Function IntegerType(irType As IRType) As AxType
@@ -94,7 +94,7 @@ Namespace CodeGen
 
         Public ReadOnly Property IsArray As Boolean
             Get
-                Return Kind = AxKind.Array
+                Return Kind = AxKind.ArrayValue
             End Get
         End Property
 
@@ -110,7 +110,7 @@ Namespace CodeGen
             Select Case Kind
                 Case AxKind.IntValue, AxKind.Float
                     Return String.Equals(IRType.ToString(), other.IRType.ToString(), StringComparison.Ordinal)
-                Case AxKind.Array
+                Case AxKind.ArrayValue
                     Return ElementType IsNot Nothing AndAlso other.ElementType IsNot Nothing AndAlso ElementType.SameAs(other.ElementType)
                 Case Else
                     Return True
@@ -127,7 +127,7 @@ Namespace CodeGen
                     Return "Bool"
                 Case AxKind.Str
                     Return "Str"
-                Case AxKind.Array
+                Case AxKind.ArrayValue
                     Return "Arr " & If(ElementType Is Nothing, "?", ElementType.Describe())
                 Case AxKind.Float
                     Return If(IRType.Kind = IRTypeKind.Float32, "F32", "F64")

@@ -6,11 +6,11 @@ $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 if ([string]::IsNullOrWhiteSpace($Axc)) {
-    $candidate = Join-Path $here "..\bin\Debug\net10.0\axc.exe"
+    $candidate = Join-Path $here "..\src\Axc\bin\Debug\net10.0\axc.exe"
     if (Test-Path $candidate) {
         $Axc = (Resolve-Path $candidate).Path
     } else {
-        $candidate = Join-Path $here "..\bin\Release\net10.0\axc.exe"
+        $candidate = Join-Path $here "..\src\Axc\bin\Release\net10.0\axc.exe"
         if (Test-Path $candidate) {
             $Axc = (Resolve-Path $candidate).Path
         }
@@ -394,6 +394,58 @@ try {
     if (Test-Path $badProjDir) { Remove-Item $badProjDir -Recurse -Force }
     if (Test-Path $emptyProjDir) { Remove-Item $emptyProjDir -Recurse -Force }
     if (Test-Path $dotnetTemp) { Remove-Item $dotnetTemp -Recurse -Force }
+}
+
+# 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
+$demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
+$pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
+$vbDemoDir = Join-Path $demoDir "VbPcaDemo"
+$vbDemoProj = Join-Path $vbDemoDir "VbPcaDemo.vbproj"
+$demoTemp = Join-Path $here "tmp_demo_dotnet"
+
+try {
+    if (Test-Path $demoTemp) { Remove-Item $demoTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $demoTemp -Force | Out-Null
+
+    $r = Invoke-Axc @("build", $pcaProj, "--diags=json")
+    Check "PCA axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "PCA axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "PCA axproj sources" ((@($j.sources) -join ",") -eq "pca.axm")
+    Check "PCA axproj dll/lib/ir/interop exist" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "PCA export pca_fit only" ((@($j.exports).Count -eq 1) -and (@($j.exports)[0].name -eq "pca_fit"))
+    Check "PCA export ABI params" ((@($j.exports)[0].returnType -eq "Void") -and (@($j.exports)[0].parameters.Count -eq 10) -and (@($j.exports)[0].parameters[0].type -eq "F64Array"))
+
+    $pcaInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "PCA interop pins Double arrays" ($pcaInteropText -like "*Public Sub pca_fit(*samples As Double()*" -and $pcaInteropText -like "*GCHandle.Alloc*GCHandleType.Pinned*")
+
+    if (Test-Path (Join-Path $vbDemoDir "bin")) { Remove-Item (Join-Path $vbDemoDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbDemoDir "obj")) { Remove-Item (Join-Path $vbDemoDir "obj") -Recurse -Force }
+
+    $dotnetExe = (Get-Command dotnet).Source
+    $demoBuild = Invoke-Cmd $dotnetExe @("build", $vbDemoProj, "-v", "minimal", "--nologo", "-m:1") $here $demoTemp
+    Check "VB PCA demo builds" ($demoBuild.ExitCode -eq 0)
+    if ($demoBuild.ExitCode -ne 0) {
+        Write-Host $demoBuild.StdOut
+        Write-Host $demoBuild.StdErr
+    } else {
+        $demoExe = Join-Path $vbDemoDir "bin\Debug\net10.0\VbPcaDemo.exe"
+        Check "VB PCA demo exe exists" (Test-Path $demoExe)
+        if (Test-Path $demoExe) {
+            $demoRun = Invoke-Cmd $demoExe @() $vbDemoDir $demoTemp
+            Check "VB PCA demo exits 0" ($demoRun.ExitCode -eq 0)
+            $demoOut = $demoRun.StdOut
+            Check "VB PCA demo reads Iris 150x4" ($demoOut -like "*Rows: 150, Features (d): 4, Components (k): 4*")
+            Check "VB PCA demo means" ($demoOut -like "*D1:     5.84333333*" -and $demoOut -like "*D4:     1.19933333*")
+            Check "VB PCA demo PC1 ratio" ($demoOut -like "*PC1     4.20005343     0.92461872     0.92461872*")
+            Check "VB PCA demo PC2 ratio" ($demoOut -like "*PC2     0.24105294     0.05306648     0.97768521*")
+            Check "VB PCA demo loadings" ($demoOut -like "*PC1: 0.36138659  -0.08452251  0.85667061  0.35828920*")
+            Check "VB PCA demo scores" ($demoOut -like "*-2.68412563*0.31939725*Iris-setosa*")
+            Check "VB PCA demo self checks" ($demoOut -like "*PCA demo checks: 30, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $demoTemp) { Remove-Item $demoTemp -Recurse -Force }
 }
 
 Write-Host ("checks: " + $script:checks + ", failures: " + $script:failures)
