@@ -13,3 +13,4 @@ Related project files:
 - [bcl/](../bcl) — AXIOM-only BCL static library projects (CSV, DataFrame, Stats, TensorFlow-like FP64/FP32 Tensor, tensor-based K-Means and MLP libraries under [bcl/src](../bcl/src)).
 - [demo/](../demo) — PCA, MLP and SIMD demo projects.
 - [test/](../test) — test fixtures and `run-tests.ps1`.
+- [scripts/](../scripts) — build/release scripts (`publish-bcl.ps1` rebuilds BCL static libraries and publishes headers to `dist/include` and libraries to `dist/lib`).

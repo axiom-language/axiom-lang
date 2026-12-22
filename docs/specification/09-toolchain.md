@@ -56,24 +56,29 @@ Project schema (all keys except `name`/`outputName` have defaults; keys are case
   "interopModule": "MyLibInterop",
   "interopFile": "bin/MyLibInterop.vb",
   "generateInterop": true,
+  "generateHeader": true,
+  "headerFile": "bin/MyLib.h",
   "targetTriple": "x86_64-pc-windows-msvc",
   "llvmBinDir": null,
   "sources": { "include": [ "**/*.axm" ], "exclude": [ "bin/**", "obj/**", "ignored/**" ] },
   "exports": [ "add", "fib" ]
 }
 ```
-- **Output type**: `library` (aliases `dll`) emits a native DLL + static `.lib` + VB.NET interop; `staticLibrary` (aliases `static_library`/`static-library`) emits only `.ll`/`.obj`/`.lib` for linkage into other AXIOM projects (`generateInterop` is not allowed and defaults to `false`). `outputType`, `outputName`, `outputDirectory`, interop settings and metadata are validated (`J0001` invalid JSON, `J0002` invalid metadata, `J0003` no matching sources, `J0004` project I/O failure).
+- **Output type**: `library` (aliases `dll`) emits a native DLL + static `.lib` + VB.NET interop; `staticLibrary` (aliases `static_library`/`static-library`) emits only `.ll`/`.obj`/`.lib` for linkage into other AXIOM projects (`generateInterop` is not allowed and defaults to `false`). `outputType`, `outputName`, `outputDirectory`, interop settings and metadata are validated (`J0001` invalid JSON, `J0002` invalid metadata, `J0003` no matching sources, `J0004` project I/O failure). Library projects also generate a C/C++ header for their exported C ABI functions by default (`generateHeader` defaults to `true`, `headerFile` defaults to `<outputDirectory>/<outputName>.h`; set `generateHeader` to `false` to disable).
 - **Automatic source discovery (vbproj-like globbing)**: all `.axm` files under the project directory are collected recursively; default include is `**/*.axm`; default excludes are `bin/**`, `obj/**` and the configured output directory; custom `sources.include`/`sources.exclude` (or top-level `exclude`/`excludes`) are supported. Relative paths are sorted deterministically before compilation.
 - **Exports**: by default every top-level `defn` from all project sources is exported; a non-empty `exports` list restricts exports to those function names (unknown names fail with `G0002`). Each exported LLVM function uses `dllexport` linkage with symbol `axm_fn_<mangled-name>`.
 - **Library initialization**: in library mode there is no executable `main`; a private `axm_library_init` runs top-level `def`/expressions once (guarded by a module flag) and is invoked at the entry of each exported API function. Avoid concurrent first calls to the library (initialization is not atomically synchronized).
 - **AXIOM library references (`references`)**: an array of paths (relative to the `.axproj`) to other `staticLibrary` AXIOM projects. Each referenced project is built automatically when its `.lib` is missing or older than its sources; its exported `defn` signatures become callable in the referencing AXIOM source (external LLVM declarations `axm_fn_<name>`), and its `.lib` is linked into the referencing DLL/static archive. Referenced projects must use `outputType: "staticLibrary"`; duplicate/cyclic references are errors (no AXIOM source files of the referenced project are merged into the referencing project).
 - **Build artifacts** in `<outputDirectory>`:
-  - for `library`: `.ll`, `.obj`, `.dll`, `.lib`, optional `<InteropModule>.vb`;
-  - for `staticLibrary`: `.ll`, `.obj`, `.lib` only (no `.dll`, no interop module).
+  - for `library`: `.ll`, `.obj`, `.dll`, `.lib`, `<outputName>.h`, optional `<InteropModule>.vb`;
+  - for `staticLibrary`: `.ll`, `.obj`, `.lib`, `<outputName>.h` only (no `.dll`, no interop module).
   - `<outputName>.ll` — LLVM IR text (single module combining all project sources);
   - `<outputName>.obj` — x86-64 COFF object emitted by `LLVM-C.dll`;
   - `<outputName>.dll` — native x86-64 DLL linked with `clang -shared`, exporting the API symbols (used by VB.NET P/Invoke);
   - `<outputName>.lib` — **true static COFF library archive** (`llvm-lib`) containing `<outputName>.obj`; can be statically linked by a native C/C++ program (the DLL import library produced during linking is intentionally replaced by this static archive);
+  - `<outputName>.h` - auto-generated C/C++ header declaring every exported symbol (`axm_fn_<name>`) with an include guard, `#include <stdbool.h>`/`<stdint.h>` and `extern "C"` guards for C++.
+    C ABI type mapping: `Int`/`I64` -> `int64_t`, `F64` -> `double`, `F32` -> `float`, `Bool` -> `bool`, `Char`/`Ordering` -> `int32_t`, `Str` -> `const char*` (UTF-8), `(Arr F64)` -> `double*`, and dynamic heap values (`Tuple`/`Vec`/`List`/`Set`/`Map`/`Opt`/`Res`/`Ref`/closures/handles/`Bytes` and tensor/DataFrame objects) -> opaque `void*`.
+    Static libraries contain the AXIOM runtime object and can be linked directly into C/C++ programs with the generated header.
   - `<InteropModule>.vb` — auto-generated VB.NET P/Invoke module (path from `interopFile`, default `<outputDirectory>/<interopModule>.vb`; disable with `"generateInterop": false`).
 - **Generated VB.NET module**: emits `Namespace Global.<rootNamespace>` (when non-empty) and `Public Module <interopModule>` with `Public Const LibraryFile As String = "<outputName>.dll"`. For each exported AXIOM function it emits a private blittable `DllImport(..., EntryPoint:="<symbol>", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)` raw entry plus a public typed wrapper:
   - `Int`/`I64`/`U64` → `Long`; `I32`/`U32` → `Integer`; `I16`/`U16` → `Short`; `I8`/`U8` → `SByte`; `F32` → `Single`; `F64` → `Double`; `Unit` → `Sub`;
@@ -88,7 +93,7 @@ Public Function add(a As Long, b As Long) As Long
     Return __axm_raw_axm_fn_add(a, b)
 End Function
 ```
-- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures. Interop array parameters `(Arr F64)` / `(Vec F64)` become `Double()` in the generated VB wrapper (pinned with `GCHandle` for the duration of the native call; raw ABI is `IntPtr`).
+- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"...","header":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures. Interop array parameters `(Arr F64)` / `(Vec F64)` become `Double()` in the generated VB wrapper (pinned with `GCHandle` for the duration of the native call; raw ABI is `IntPtr`).
 ### 9.5 Demo: PCA Dimensionality Reduction
 - `demo/PcaAxiom/PcaDemo.axproj` + `demo/PcaAxiom/pca.axm`: AXIOM library implementing generic covariance PCA (feature means, covariance matrix, Jacobi eigendecomposition with Newton-based square root, descending eigenvalue order, explained variance ratios, loadings and scores) over caller-provided `(Arr F64)` buffers. Exported API:
   `pca_fit(samples (Arr F64), n Int, d Int, k Int, scores (Arr F64), loadings (Arr F64), means (Arr F64), explained (Arr F64), eigenvalues (Arr F64), workspace (Arr F64)) -> Unit`.
@@ -174,6 +179,7 @@ The `axiom-bcl` repository submodule (`bcl/`) hosts AXIOM-language BCL projects 
   1. `axc build bcl/src/Csv/Csv.axproj` → `bcl/src/Csv/bin/Axiom.BCL.Csv.lib` (+ `.ll`, `.obj`);
   2. an AXIOM project (e.g. `test/ProjectSamples/CsvTestAxiom/CsvTest.axproj`) lists `"references": ["../../../bcl/src/Csv/Csv.axproj"]`, calls `csv_read_file`/`csv_cell`/etc. directly, and may export its own C-ABI test APIs (`library` output + `generateInterop`) for VB.NET consumers;
   3. referenced static libraries are auto-rebuilt if missing/stale and linked into the referencing project's DLL/archive; no BCL source files need to be copied.
+  4. each static library build also emits a C/C++ header (`bin/<outputName>.h`) for native C/C++ consumers; `scripts/publish-bcl.ps1` rebuilds all `bcl/src/*` projects and publishes headers to `dist/include` and static `.lib` archives to `dist/lib`.
 
 ### 9.10 AXIOM BCL — DataFrame
 `bcl/src/DataFrame/DataFrame.axproj` (`Axiom.BCL.DataFrame`, `outputType: "staticLibrary"`) provides an R-like DataFrame built entirely in AXIOM on top of the CSV BCL (`references: ["../Csv/Csv.axproj"]`).
