@@ -1,0 +1,1115 @@
+Option Strict On
+Option Explicit On
+Option Infer On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.Globalization
+Imports System.Linq
+Imports System.Numerics
+Imports System.Text
+Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM.IR
+Imports Axiom.Syntax
+
+Namespace CodeGen
+
+    Friend Partial Class LlvmIRGenerator
+
+        ' -----------------------------------------------------------------
+        ' Module / function emission
+        ' -----------------------------------------------------------------
+
+        Private Sub EmitModule()
+            _module = New IRModule(_moduleName) With {
+                .TargetTriple = "x86_64-pc-windows-msvc",
+                .SourceFileName = _sourceFileName
+            }
+            _stringGlobals = New Dictionary(Of String, String)(StringComparer.Ordinal)
+
+            EnsureRuntime()
+
+            For Each g In _globals.Values
+                Dim init = ZeroConstant(g.ValueType.IRType)
+                _module.AddGlobal(New IRGlobalVariable(g.IRName, g.ValueType.IRType, init, isConstant:=False, linkage:=IRLinkage.Internal))
+            Next
+
+            For Each form In _forms
+                Dim defn = TryCast(form, DefnDeclaration)
+                If defn IsNot Nothing Then EmitFunction(defn)
+            Next
+
+            EmitEntryFunction()
+        End Sub
+
+        Private Function ZeroConstant(t As IRType) As IRConstant
+            If t.Kind = IRTypeKind.Pointer Then Return IRConstant.NullPtr()
+            If t.Kind = IRTypeKind.[Integer] AndAlso t.BitWidth = 1 Then Return IRConstant.Bool(False)
+            Return IRConstant.Zero(t)
+        End Function
+
+        Private Function GetStringGlobal(text As String) As String
+            Dim value = If(text, String.Empty)
+            Dim existing As String = Nothing
+            If _stringGlobals.TryGetValue(value, existing) Then Return existing
+            _stringCounter += 1
+            Dim name = "axm_str_" & _stringCounter.ToString(CultureInfo.InvariantCulture)
+            Dim constant = IRConstant.CString(value)
+            _module.AddGlobal(New IRGlobalVariable(name, constant.Type, constant, isConstant:=True, linkage:=IRLinkage.Internal, isUnnamedAddr:=True))
+            _stringGlobals(value) = name
+            Return name
+        End Function
+
+        Private Function NewHelperFunction(name As String, returnType As IRType, ParamArray parameters As IRParameter()) As FunctionContext
+            Dim fn As New IRFunction(name, returnType, parameters, isDeclaration:=False) With {
+                .Linkage = IRLinkage.Internal
+            }
+            _module.AddFunction(fn)
+            Dim entry = fn.AddBlock("entry")
+            Dim ctx As New FunctionContext(fn, entry)
+            ctx.CurrentBlock = entry
+            ctx.BlockTerminated = False
+            Return ctx
+        End Function
+
+        Private Sub EmitFunction(defn As DefnDeclaration)
+            Dim sig = _functions(defn.Name)
+            Dim params As New List(Of IRParameter)()
+            For i As Integer = 0 To sig.ParameterTypes.Count - 1
+                params.Add(New IRParameter("p" & i.ToString(CultureInfo.InvariantCulture), sig.ParameterTypes(i).IRType))
+            Next
+            Dim fn As New IRFunction(sig.IRName, sig.ReturnType.IRType, params, isDeclaration:=False) With {
+                .Linkage = IRLinkage.Internal
+            }
+            _module.AddFunction(fn)
+            Dim entry = fn.AddBlock("entry")
+            Dim ctx As New FunctionContext(fn, entry)
+            ctx.CurrentBlock = entry
+            ctx.BlockTerminated = False
+            ctx.PushScope()
+
+            For i As Integer = 0 To defn.Parameters.Count - 1
+                Dim pt = sig.ParameterTypes(i)
+                Dim slot = EmitAlloca(ctx, pt.IRType, "param")
+                EmitStore(ctx, slot, pt.IRType, New IRRegister("p" & i.ToString(CultureInfo.InvariantCulture), pt.IRType))
+                ctx.AddVariable(defn.Parameters(i).Name, pt, slot)
+            Next
+
+            Dim bodyValue = EmitExprList(ctx, defn.Body)
+            If Not ctx.BlockTerminated Then
+                If sig.ReturnType.IsUnit Then
+                    EmitRetVoid(ctx)
+                ElseIf bodyValue IsNot Nothing Then
+                    EmitRet(ctx, bodyValue)
+                Else
+                    EmitRawUnreachable(ctx)
+                End If
+            End If
+            ctx.PopScope()
+        End Sub
+
+        Private Sub EmitEntryFunction()
+            Dim fn As New IRFunction("main", IRType.I32, New List(Of IRParameter)(), isDeclaration:=False)
+            _module.AddFunction(fn)
+            Dim entry = fn.AddBlock("entry")
+            Dim ctx As New FunctionContext(fn, entry)
+            ctx.CurrentBlock = entry
+            ctx.BlockTerminated = False
+
+            For Each form In _forms
+                If ctx.BlockTerminated Then Exit For
+                Dim defDecl = TryCast(form, DefDeclaration)
+                If defDecl IsNot Nothing Then
+                    Dim g = _globals(defDecl.Name)
+                    Dim value = EmitExpr(ctx, defDecl.Value)
+                    If Not ctx.BlockTerminated Then
+                        EmitStore(ctx, New IRGlobalRef(g.IRName), g.ValueType.IRType, value)
+                    End If
+                Else
+                    Dim expr = TryCast(form, ExprNode)
+                    If expr IsNot Nothing Then
+                        EmitExpr(ctx, expr)
+                    End If
+                End If
+            Next
+
+            If Not ctx.BlockTerminated Then
+                Dim mainSig As FunctionSignature = Nothing
+                If _functions.TryGetValue("main", mainSig) AndAlso mainSig.ParameterTypes.Count = 0 Then
+                    Dim result As IRValue = Nothing
+                    If Not mainSig.ReturnType.IsUnit Then
+                        result = EmitCall(ctx, mainSig.ReturnType.IRType, New IRGlobalRef(mainSig.IRName), New List(Of IRValue)())
+                    Else
+                        EmitCall(ctx, IRType.Void, New IRGlobalRef(mainSig.IRName), New List(Of IRValue)())
+                    End If
+                    If Not ctx.BlockTerminated AndAlso mainSig.ReturnType.IsInteger AndAlso result IsNot Nothing Then
+                        Dim retVal As IRValue = result
+                        If mainSig.ReturnType.IRType.BitWidth > 32 Then
+                            retVal = EmitCast(ctx, IRCastOp.Trunc, result, mainSig.ReturnType.IRType, IRType.I32)
+                        ElseIf mainSig.ReturnType.IRType.BitWidth < 32 Then
+                            retVal = EmitCast(ctx, IRCastOp.SExt, result, mainSig.ReturnType.IRType, IRType.I32)
+                        End If
+                        EmitRet(ctx, retVal)
+                        Return
+                    End If
+                End If
+                EmitRet(ctx, IRConstant.Int(0, 32))
+            End If
+        End Sub
+
+        ' -----------------------------------------------------------------
+        ' Runtime helpers (putchar/getchar based, no varargs needed)
+        ' -----------------------------------------------------------------
+
+        Private Sub EnsureRuntime()
+            If _runtimeReady Then Return
+            _runtimeReady = True
+
+            _module.DeclareFunction("putchar", IRType.I32, IRType.I32)
+            _module.DeclareFunction("getchar", IRType.I32)
+            _module.DeclareFunction("abort", IRType.Void)
+
+            GetStringGlobal("true")
+            GetStringGlobal("false")
+
+            BuildRuntimePrintStr()
+            BuildRuntimePrintU64()
+            BuildRuntimePrintI64()
+            BuildRuntimePrintBool()
+            BuildRuntimeReadInt()
+        End Sub
+
+        Private Sub BuildRuntimePrintStr()
+            Dim ctx = NewHelperFunction(RtPrintStr, IRType.Void, New IRParameter("s", IRType.Ptr))
+            Dim pSlot = EmitAlloca(ctx, IRType.Ptr, "p")
+            EmitStore(ctx, pSlot, IRType.Ptr, New IRRegister("s", IRType.Ptr))
+
+            Dim loopBlock = NewBlock(ctx, "loop")
+            Dim bodyBlock = NewBlock(ctx, "body")
+            Dim exitBlock = NewBlock(ctx, "exit")
+            EmitBr(ctx, loopBlock.Label)
+
+            SwitchBlock(ctx, loopBlock)
+            Dim pVal = EmitLoad(ctx, pSlot, IRType.Ptr)
+            Dim ch = EmitLoad(ctx, pVal, IRType.I8)
+            Dim isZero = EmitCompare(ctx, IRCompareOp.EQ, ch, IRConstant.Int(0, 8), IRType.I8)
+            EmitCondBr(ctx, isZero, exitBlock.Label, bodyBlock.Label)
+
+            SwitchBlock(ctx, bodyBlock)
+            Dim ch32 = EmitCast(ctx, IRCastOp.ZExt, ch, IRType.I8, IRType.I32)
+            EmitRuntimeCall(ctx, "putchar", IRType.I32, ch32)
+            Dim p2 = EmitLoad(ctx, pSlot, IRType.Ptr)
+            Dim nextP = EmitGep(ctx, IRType.I8, p2, IRConstant.Int(1, 64))
+            EmitStore(ctx, pSlot, IRType.Ptr, nextP)
+            EmitBr(ctx, loopBlock.Label)
+
+            SwitchBlock(ctx, exitBlock)
+            EmitRetVoid(ctx)
+        End Sub
+
+        Private Sub BuildRuntimePrintU64()
+            Dim ctx = NewHelperFunction(RtPrintU64, IRType.Void, New IRParameter("x", IRType.I64))
+            Dim x = New IRRegister("x", IRType.I64)
+
+            Dim printBlock = NewBlock(ctx, "print")
+            Dim recurBlock = NewBlock(ctx, "recur")
+            Dim isSmall = EmitCompare(ctx, IRCompareOp.ULT, x, IRConstant.Int(10, 64), IRType.I64)
+            EmitCondBr(ctx, isSmall, printBlock.Label, recurBlock.Label)
+
+            SwitchBlock(ctx, recurBlock)
+            Dim q = EmitBinary(ctx, IRBinaryOp.UDiv, x, IRConstant.Int(10, 64), IRType.I64)
+            EmitRuntimeCall(ctx, RtPrintU64, IRType.Void, q)
+            Dim r = EmitBinary(ctx, IRBinaryOp.URem, x, IRConstant.Int(10, 64), IRType.I64)
+            EmitBr(ctx, printBlock.Label)
+
+            SwitchBlock(ctx, printBlock)
+            Dim incoming As New List(Of (IRValue, String))()
+            incoming.Add((CType(x, IRValue), ctx.EntryBlock.Label))
+            incoming.Add((CType(r, IRValue), recurBlock.Label))
+            Dim digitReg = NewRegister(ctx, IRType.I64, "d")
+            Dim phi As New IRPHIInstruction(IRType.I64, incoming) With {.Result = digitReg}
+            ctx.CurrentBlock.Add(phi)
+            Dim digit32 = EmitCast(ctx, IRCastOp.Trunc, digitReg, IRType.I64, IRType.I32)
+            Dim ch = EmitBinary(ctx, IRBinaryOp.[Add], digit32, IRConstant.Int(48, 32), IRType.I32)
+            EmitRuntimeCall(ctx, "putchar", IRType.I32, ch)
+            EmitRetVoid(ctx)
+        End Sub
+
+        Private Sub BuildRuntimePrintI64()
+            Dim ctx = NewHelperFunction(RtPrintI64, IRType.Void, New IRParameter("x", IRType.I64))
+            Dim x = New IRRegister("x", IRType.I64)
+
+            Dim zeroBlock = NewBlock(ctx, "zero")
+            Dim nonZeroBlock = NewBlock(ctx, "nonzero")
+            Dim negBlock = NewBlock(ctx, "neg")
+            Dim posBlock = NewBlock(ctx, "pos")
+
+            Dim isZero = EmitCompare(ctx, IRCompareOp.EQ, x, IRConstant.Int(0, 64), IRType.I64)
+            EmitCondBr(ctx, isZero, zeroBlock.Label, nonZeroBlock.Label)
+
+            SwitchBlock(ctx, zeroBlock)
+            EmitRuntimeCall(ctx, "putchar", IRType.I32, IRConstant.Int(48, 32))
+            EmitRetVoid(ctx)
+
+            SwitchBlock(ctx, nonZeroBlock)
+            Dim isNeg = EmitCompare(ctx, IRCompareOp.SLT, x, IRConstant.Int(0, 64), IRType.I64)
+            EmitCondBr(ctx, isNeg, negBlock.Label, posBlock.Label)
+
+            SwitchBlock(ctx, negBlock)
+            EmitRuntimeCall(ctx, "putchar", IRType.I32, IRConstant.Int(45, 32))
+            Dim absVal = EmitBinary(ctx, IRBinaryOp.[Sub], IRConstant.Int(0, 64), x, IRType.I64)
+            EmitRuntimeCall(ctx, RtPrintU64, IRType.Void, absVal)
+            EmitRetVoid(ctx)
+
+            SwitchBlock(ctx, posBlock)
+            EmitRuntimeCall(ctx, RtPrintU64, IRType.Void, x)
+            EmitRetVoid(ctx)
+        End Sub
+
+        Private Sub BuildRuntimePrintBool()
+            Dim ctx = NewHelperFunction(RtPrintBool, IRType.Void, New IRParameter("b", IRType.I1))
+            Dim b = New IRRegister("b", IRType.I1)
+            Dim trueBlock = NewBlock(ctx, "true")
+            Dim falseBlock = NewBlock(ctx, "false")
+            EmitCondBr(ctx, b, trueBlock.Label, falseBlock.Label)
+
+            SwitchBlock(ctx, trueBlock)
+            EmitRuntimeCall(ctx, RtPrintStr, IRType.Void, New IRGlobalRef(GetStringGlobal("true"), IRType.Ptr))
+            EmitRetVoid(ctx)
+
+            SwitchBlock(ctx, falseBlock)
+            EmitRuntimeCall(ctx, RtPrintStr, IRType.Void, New IRGlobalRef(GetStringGlobal("false"), IRType.Ptr))
+            EmitRetVoid(ctx)
+        End Sub
+
+        Private Sub BuildRuntimeReadInt()
+            Dim ctx = NewHelperFunction(RtReadInt, IRType.I64)
+            Dim cSlot = EmitAlloca(ctx, IRType.I32, "c")
+            Dim accSlot = EmitAlloca(ctx, IRType.I64, "acc")
+            Dim negSlot = EmitAlloca(ctx, IRType.I1, "neg")
+            EmitStore(ctx, accSlot, IRType.I64, IRConstant.Int(0, 64))
+            EmitStore(ctx, negSlot, IRType.I1, IRConstant.Bool(False))
+
+            Dim skipBlock = NewBlock(ctx, "skip")
+            Dim signBlock = NewBlock(ctx, "sign")
+            Dim readBlock = NewBlock(ctx, "read")
+            Dim digitsBlock = NewBlock(ctx, "digits")
+            Dim bodyBlock = NewBlock(ctx, "body")
+            Dim doneBlock = NewBlock(ctx, "done")
+            EmitBr(ctx, skipBlock.Label)
+
+            SwitchBlock(ctx, skipBlock)
+            Dim ch = EmitRuntimeCall(ctx, "getchar", IRType.I32)
+            EmitStore(ctx, cSlot, IRType.I32, ch)
+            Dim leSpace = EmitCompare(ctx, IRCompareOp.SLE, ch, IRConstant.Int(32, 32), IRType.I32)
+            Dim isEof = EmitCompare(ctx, IRCompareOp.SLT, ch, IRConstant.Int(0, 32), IRType.I32)
+            Dim notEof = EmitBinary(ctx, IRBinaryOp.[Xor], isEof, IRConstant.Bool(True), IRType.I1)
+            Dim keepSkip = EmitBinary(ctx, IRBinaryOp.[And], leSpace, notEof, IRType.I1)
+            EmitCondBr(ctx, keepSkip, skipBlock.Label, signBlock.Label)
+
+            SwitchBlock(ctx, signBlock)
+            Dim c1 = EmitLoad(ctx, cSlot, IRType.I32)
+            Dim isMinus = EmitCompare(ctx, IRCompareOp.EQ, c1, IRConstant.Int(45, 32), IRType.I32)
+            EmitStore(ctx, negSlot, IRType.I1, isMinus)
+            EmitCondBr(ctx, isMinus, readBlock.Label, digitsBlock.Label)
+
+            SwitchBlock(ctx, readBlock)
+            Dim ch2 = EmitRuntimeCall(ctx, "getchar", IRType.I32)
+            EmitStore(ctx, cSlot, IRType.I32, ch2)
+            EmitBr(ctx, digitsBlock.Label)
+
+            SwitchBlock(ctx, digitsBlock)
+            Dim cd = EmitLoad(ctx, cSlot, IRType.I32)
+            Dim ge = EmitCompare(ctx, IRCompareOp.SGE, cd, IRConstant.Int(48, 32), IRType.I32)
+            Dim le = EmitCompare(ctx, IRCompareOp.SLE, cd, IRConstant.Int(57, 32), IRType.I32)
+            Dim isDigit = EmitBinary(ctx, IRBinaryOp.[And], ge, le, IRType.I1)
+            EmitCondBr(ctx, isDigit, bodyBlock.Label, doneBlock.Label)
+
+            SwitchBlock(ctx, bodyBlock)
+            Dim acc = EmitLoad(ctx, accSlot, IRType.I64)
+            Dim ccur = EmitLoad(ctx, cSlot, IRType.I32)
+            Dim d32 = EmitBinary(ctx, IRBinaryOp.[Sub], ccur, IRConstant.Int(48, 32), IRType.I32)
+            Dim d64 = EmitCast(ctx, IRCastOp.SExt, d32, IRType.I32, IRType.I64)
+            Dim a10 = EmitBinary(ctx, IRBinaryOp.Mul, acc, IRConstant.Int(10, 64), IRType.I64)
+            Dim sum = EmitBinary(ctx, IRBinaryOp.[Add], a10, d64, IRType.I64)
+            EmitStore(ctx, accSlot, IRType.I64, sum)
+            Dim ch3 = EmitRuntimeCall(ctx, "getchar", IRType.I32)
+            EmitStore(ctx, cSlot, IRType.I32, ch3)
+            EmitBr(ctx, digitsBlock.Label)
+
+            SwitchBlock(ctx, doneBlock)
+            Dim accVal = EmitLoad(ctx, accSlot, IRType.I64)
+            Dim negVal = EmitLoad(ctx, negSlot, IRType.I1)
+            Dim negAcc = EmitBinary(ctx, IRBinaryOp.[Sub], IRConstant.Int(0, 64), accVal, IRType.I64)
+            Dim result = EmitSelect(ctx, negVal, negAcc, accVal, IRType.I64)
+            EmitRet(ctx, result)
+        End Sub
+
+        ' -----------------------------------------------------------------
+        ' Low-level IR emission helpers
+        ' -----------------------------------------------------------------
+
+        Private Function NewRegister(ctx As FunctionContext, t As IRType, prefix As String) As IRRegister
+            ctx.RegCounter += 1
+            Return New IRRegister(prefix & ctx.RegCounter.ToString(CultureInfo.InvariantCulture), t)
+        End Function
+
+        Private Function NewBlock(ctx As FunctionContext, hint As String) As IRBasicBlock
+            ctx.RegCounter += 1
+            Return ctx.Fn.AddBlock(hint & ctx.RegCounter.ToString(CultureInfo.InvariantCulture))
+        End Function
+
+        Private Sub SwitchBlock(ctx As FunctionContext, block As IRBasicBlock)
+            ctx.CurrentBlock = block
+            ctx.BlockTerminated = False
+        End Sub
+
+        Private Function EmitAlloca(ctx As FunctionContext, valueType As IRType, Optional hint As String = "a") As IRRegister
+            Dim reg = NewRegister(ctx, IRType.Ptr, "a")
+            Dim inst As New IRAllocaInstruction(valueType) With {.Result = reg}
+            ctx.EntryBlock.Instructions.Insert(0, inst)
+            Return reg
+        End Function
+
+        Private Function EmitLoad(ctx As FunctionContext, pointer As IRValue, valueType As IRType) As IRRegister
+            Dim reg = NewRegister(ctx, valueType, "ld")
+            Dim inst As New IRLoadInstruction(valueType, pointer) With {.Result = reg}
+            ctx.CurrentBlock.Add(inst)
+            Return reg
+        End Function
+
+        Private Sub EmitStore(ctx As FunctionContext, pointer As IRValue, valueType As IRType, value As IRValue)
+            If value Is Nothing Then
+                Fail(New SourceSpan(New SourcePosition(1, 1, 0), New SourcePosition(1, 1, 0)), DiagnosticCodes.IRCompileFailure, "internal error: store of an empty value", Nothing)
+            End If
+            ctx.CurrentBlock.Add(New IRStoreInstruction(valueType, value, pointer))
+        End Sub
+
+        Private Function EmitBinary(ctx As FunctionContext, op As IRBinaryOp, left As IRValue, right As IRValue, operandType As IRType) As IRRegister
+            Dim reg = NewRegister(ctx, operandType, "bin")
+            Dim inst As New IRBinaryInstruction(op, left, right, operandType) With {.Result = reg}
+            ctx.CurrentBlock.Add(inst)
+            Return reg
+        End Function
+
+        Private Function EmitCompare(ctx As FunctionContext, op As IRCompareOp, left As IRValue, right As IRValue, operandType As IRType) As IRRegister
+            Dim reg = NewRegister(ctx, IRType.I1, "cmp")
+            Dim inst As New IRCompareInstruction(op, left, right, operandType) With {.Result = reg}
+            ctx.CurrentBlock.Add(inst)
+            Return reg
+        End Function
+
+        Private Function EmitCast(ctx As FunctionContext, op As IRCastOp, value As IRValue, sourceType As IRType, targetType As IRType) As IRRegister
+            Dim reg = NewRegister(ctx, targetType, "cast")
+            Dim inst As New IRCastInstruction(op, value, targetType) With {.Result = reg}
+            ctx.CurrentBlock.Add(inst)
+            Return reg
+        End Function
+
+        Private Function EmitCall(ctx As FunctionContext, returnType As IRType, callee As IRValue, args As IEnumerable(Of IRValue)) As IRRegister
+            Dim result As IRRegister = Nothing
+            If returnType.Kind <> IRTypeKind.Void Then
+                result = NewRegister(ctx, returnType, "call")
+            End If
+            Dim inst As New IRCallInstruction(returnType, callee, args) With {.Result = result}
+            ctx.CurrentBlock.Add(inst)
+            Return result
+        End Function
+
+        Private Function EmitRuntimeCall(ctx As FunctionContext, name As String, returnType As IRType, ParamArray args As IRValue()) As IRRegister
+            Return EmitCall(ctx, returnType, New IRGlobalRef(name), args)
+        End Function
+
+        Private Function EmitGep(ctx As FunctionContext, sourceElementType As IRType, basePointer As IRValue, index As IRValue) As IRRegister
+            Dim reg = NewRegister(ctx, IRType.Ptr, "gep")
+            Dim indices As New List(Of IRValue) From {index}
+            Dim inst As New IRGetElementPtrInstruction(sourceElementType, basePointer, indices) With {.Result = reg}
+            ctx.CurrentBlock.Add(inst)
+            Return reg
+        End Function
+
+        Private Function EmitSelect(ctx As FunctionContext, condition As IRValue, trueValue As IRValue, falseValue As IRValue, valueType As IRType) As IRRegister
+            Dim reg = NewRegister(ctx, valueType, "sel")
+            Dim typeName = valueType.ToString()
+            Dim text = "%" & reg.Name & " = select i1 " & condition.ToString() &
+                       ", " & typeName & " " & trueValue.ToString() &
+                       ", " & typeName & " " & falseValue.ToString()
+            ctx.CurrentBlock.Add(New IRRawInstruction(text))
+            Return reg
+        End Function
+
+        Private Sub EmitRaw(ctx As FunctionContext, text As String)
+            ctx.CurrentBlock.Add(New IRRawInstruction(text))
+        End Sub
+
+        Private Sub EmitRawUnreachable(ctx As FunctionContext)
+            EmitRaw(ctx, "unreachable")
+            ctx.BlockTerminated = True
+        End Sub
+
+        Private Sub EmitBr(ctx As FunctionContext, label As String)
+            ctx.CurrentBlock.Add(New IRBranchInstruction(label))
+            ctx.BlockTerminated = True
+        End Sub
+
+        Private Sub EmitCondBr(ctx As FunctionContext, condition As IRValue, trueLabel As String, falseLabel As String)
+            ctx.CurrentBlock.Add(New IRConditionalBranchInstruction(condition, trueLabel, falseLabel))
+            ctx.BlockTerminated = True
+        End Sub
+
+        Private Sub EmitRet(ctx As FunctionContext, value As IRValue)
+            ctx.CurrentBlock.Add(New IRReturnInstruction(value))
+            ctx.BlockTerminated = True
+        End Sub
+
+        Private Sub EmitRetVoid(ctx As FunctionContext)
+            ctx.CurrentBlock.Add(New IRReturnInstruction(Nothing))
+            ctx.BlockTerminated = True
+        End Sub
+
+        ' -----------------------------------------------------------------
+        ' Expression emission
+        ' -----------------------------------------------------------------
+
+        Private Function EmitExprList(ctx As FunctionContext, list As List(Of ExprNode)) As IRValue
+            Dim last As IRValue = Nothing
+            For Each expr In list
+                If ctx.BlockTerminated Then Exit For
+                last = EmitExpr(ctx, expr)
+            Next
+            Return last
+        End Function
+
+        Private Function EmitExpr(ctx As FunctionContext, expr As ExprNode) As IRValue
+            Dim t = TypeOfExpr(expr)
+
+            Dim il = TryCast(expr, IntegerLiteralExprNode)
+            If il IsNot Nothing Then
+                Return New IRConstant(t.IRType, il.Value.ToString(CultureInfo.InvariantCulture))
+            End If
+
+            Dim dl = TryCast(expr, DecimalLiteralExprNode)
+            If dl IsNot Nothing Then
+                Return IRConstant.Float(dl.Value, t.IRType)
+            End If
+
+            Dim sl = TryCast(expr, StringLiteralExprNode)
+            If sl IsNot Nothing Then
+                Return New IRGlobalRef(GetStringGlobal(sl.Value), IRType.Ptr)
+            End If
+
+            Dim bl = TryCast(expr, BoolLiteralExprNode)
+            If bl IsNot Nothing Then
+                Return IRConstant.Bool(bl.Value)
+            End If
+
+            If TypeOf expr Is UnitLiteralExprNode Then Return Nothing
+
+            Dim name = TryCast(expr, NameExprNode)
+            If name IsNot Nothing Then Return EmitNameExpr(ctx, name)
+
+            Dim callExpr = TryCast(expr, CallExprNode)
+            If callExpr IsNot Nothing Then Return EmitCallExpr(ctx, callExpr)
+
+            Dim ifExpr = TryCast(expr, IfExprNode)
+            If ifExpr IsNot Nothing Then Return EmitIf(ctx, ifExpr)
+
+            Dim whenExpr = TryCast(expr, WhenExprNode)
+            If whenExpr IsNot Nothing Then Return EmitWhen(ctx, whenExpr)
+
+            Dim letExpr = TryCast(expr, LetExprNode)
+            If letExpr IsNot Nothing Then Return EmitLet(ctx, letExpr)
+
+            Dim loopExpr = TryCast(expr, LoopExprNode)
+            If loopExpr IsNot Nothing Then Return EmitLoop(ctx, loopExpr)
+
+            Dim recurExpr = TryCast(expr, RecurExprNode)
+            If recurExpr IsNot Nothing Then Return EmitRecur(ctx, recurExpr)
+
+            Dim forExpr = TryCast(expr, ForExprNode)
+            If forExpr IsNot Nothing Then Return EmitFor(ctx, forExpr)
+
+            Dim whileExpr = TryCast(expr, WhileExprNode)
+            If whileExpr IsNot Nothing Then Return EmitWhile(ctx, whileExpr)
+
+            Dim condExpr = TryCast(expr, CondExprNode)
+            If condExpr IsNot Nothing Then Return EmitCond(ctx, condExpr)
+
+            Dim logical = TryCast(expr, LogicalExprNode)
+            If logical IsNot Nothing Then Return EmitLogical(ctx, logical)
+
+            Fail(expr.Span, DiagnosticCodes.IRUnsupported, "expression '" & expr.GetType().Name & "' is not supported by the LLVM backend", Nothing)
+            Return Nothing
+        End Function
+
+        Private Function EmitNameExpr(ctx As FunctionContext, expr As NameExprNode) As IRValue
+            Dim slot = ctx.LookupVariable(expr.Text)
+            If slot IsNot Nothing Then
+                Return EmitLoad(ctx, slot.Slot, slot.ValueType.IRType)
+            End If
+            Dim g As GlobalBinding = Nothing
+            If _globals.TryGetValue(expr.Text, g) Then
+                Return EmitLoad(ctx, New IRGlobalRef(g.IRName), g.ValueType.IRType)
+            End If
+            Fail(expr.Span, DiagnosticCodes.IRUndefinedName, "undefined variable '" & expr.Text & "'", Nothing)
+            Return Nothing
+        End Function
+
+        Private Function EvalArgs(ctx As FunctionContext, callExpr As CallExprNode) As List(Of IRValue)
+            Return EvalArgs(ctx, CType(callExpr.Arguments, IEnumerable(Of ExprNode)))
+        End Function
+
+        Private Function EvalArgs(ctx As FunctionContext, argNodes As IEnumerable(Of ExprNode)) As List(Of IRValue)
+            Dim values As New List(Of IRValue)()
+            For Each arg In argNodes
+                Dim v = EmitExpr(ctx, arg)
+                If v Is Nothing Then
+                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "argument expression produced no value", "Unit values cannot be passed as arguments")
+                End If
+                values.Add(v)
+            Next
+            Return values
+        End Function
+
+        Private Function EmitCallExpr(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
+            Dim name = DirectCastName(callExpr.Callee)
+            If name Is Nothing Then
+                Fail(callExpr.Span, DiagnosticCodes.IRUnsupported, "only direct calls to named functions and builtins are supported by the LLVM backend", Nothing)
+            End If
+
+            Select Case name
+                Case "+", "-", "*"
+                    Return EmitArithmetic(ctx, name, callExpr)
+                Case "/"
+                    Return EmitFloatDivision(ctx, callExpr)
+                Case "div", "mod"
+                    Return EmitDivMod(ctx, name, callExpr)
+                Case "min", "max"
+                    Return EmitMinMax(ctx, name, callExpr)
+                Case "abs", "neg"
+                    Return EmitUnaryNumeric(ctx, name, callExpr)
+                Case "=", "!=", "<", "<=", ">", ">="
+                    Return EmitComparison(ctx, name, callExpr)
+                Case "not", "xor"
+                    Return EmitBooleanBuiltin(ctx, name, callExpr)
+                Case "toF64"
+                    Return EmitToF64(ctx, callExpr)
+                Case "toInt"
+                    Return EmitToInt(ctx, callExpr)
+                Case "even?", "odd?"
+                    Return EmitParity(ctx, name, callExpr)
+                Case "println", "print"
+                    Return EmitPrintCall(ctx, name, callExpr)
+                Case "read_int"
+                    Return EmitRuntimeCall(ctx, RtReadInt, IRType.I64)
+                Case "panic"
+                    EmitExpr(ctx, callExpr.Arguments(0))
+                    EmitRuntimeCall(ctx, "abort", IRType.Void)
+                    EmitRawUnreachable(ctx)
+                    Return Nothing
+                Case "assert!"
+                    Return EmitAssert(ctx, callExpr)
+            End Select
+
+            Dim sig As FunctionSignature = Nothing
+            If Not _functions.TryGetValue(name, sig) Then
+                Fail(callExpr.Span, DiagnosticCodes.IRUndefinedName, "undefined function '" & name & "'", Nothing)
+            End If
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim result = EmitCall(ctx, sig.ReturnType.IRType, New IRGlobalRef(sig.IRName), args)
+            If sig.ReturnType.IsVoid Then Return Nothing
+            Return result
+        End Function
+
+        Private Function EmitArithmetic(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim argType = TypeOfExpr(callExpr.Arguments(0))
+            Dim irType = argType.IRType
+            Dim isFloat = argType.IsFloat
+
+            If name = "-" AndAlso args.Count = 1 Then
+                If isFloat Then
+                    Return EmitBinary(ctx, IRBinaryOp.FSub, IRConstant.Float(0.0, irType), args(0), irType)
+                Else
+                    Return EmitBinary(ctx, IRBinaryOp.[Sub], IRConstant.Int(0, irType.BitWidth), args(0), irType)
+                End If
+            End If
+
+            Dim acc As IRValue = args(0)
+            For i As Integer = 1 To args.Count - 1
+                Dim op As IRBinaryOp
+                Select Case name
+                    Case "+"
+                        op = If(isFloat, IRBinaryOp.FAdd, IRBinaryOp.[Add])
+                    Case "-"
+                        op = If(isFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub])
+                    Case Else
+                        op = If(isFloat, IRBinaryOp.FMul, IRBinaryOp.Mul)
+                End Select
+                acc = EmitBinary(ctx, op, acc, args(i), irType)
+            Next
+            Return acc
+        End Function
+
+        Private Function EmitFloatDivision(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim argType = TypeOfExpr(callExpr.Arguments(0))
+            Return EmitBinary(ctx, IRBinaryOp.FDiv, args(0), args(1), argType.IRType)
+        End Function
+
+        Private Function EmitDivMod(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim irType = TypeOfExpr(callExpr.Arguments(0)).IRType
+            Return EmitEuclidean(ctx, args(0), args(1), irType, String.Equals(name, "div", StringComparison.Ordinal))
+        End Function
+
+        Private Function EmitEuclidean(ctx As FunctionContext, a As IRValue, b As IRValue, irType As IRType, wantDiv As Boolean) As IRValue
+            Dim zero = IRConstant.Int(0, irType.BitWidth)
+            Dim remVal = EmitBinary(ctx, IRBinaryOp.SRem, a, b, irType)
+            Dim bNeg = EmitCompare(ctx, IRCompareOp.SLT, b, zero, irType)
+            Dim negB = EmitBinary(ctx, IRBinaryOp.[Sub], zero, b, irType)
+            Dim absB = EmitSelect(ctx, bNeg, negB, b, irType)
+            Dim remNeg = EmitCompare(ctx, IRCompareOp.SLT, remVal, zero, irType)
+            Dim remPlus = EmitBinary(ctx, IRBinaryOp.[Add], remVal, absB, irType)
+            Dim modVal = EmitSelect(ctx, remNeg, remPlus, remVal, irType)
+            If Not wantDiv Then Return modVal
+            Dim diff = EmitBinary(ctx, IRBinaryOp.[Sub], a, modVal, irType)
+            Return EmitBinary(ctx, IRBinaryOp.SDiv, diff, b, irType)
+        End Function
+
+        Private Function EmitMinMax(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim argType = TypeOfExpr(callExpr.Arguments(0))
+            Dim irType = argType.IRType
+            Dim acc As IRValue = args(0)
+            For i As Integer = 1 To args.Count - 1
+                Dim op As IRCompareOp
+                If argType.IsFloat Then
+                    op = If(name = "min", IRCompareOp.OLT, IRCompareOp.OGT)
+                Else
+                    op = If(name = "min", IRCompareOp.SLT, IRCompareOp.SGT)
+                End If
+                Dim cmp = EmitCompare(ctx, op, acc, args(i), irType)
+                acc = EmitSelect(ctx, cmp, acc, args(i), irType)
+            Next
+            Return acc
+        End Function
+
+        Private Function EmitUnaryNumeric(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim argType = TypeOfExpr(callExpr.Arguments(0))
+            Dim irType = argType.IRType
+            Dim x = args(0)
+            Dim zero As IRValue = If(argType.IsFloat, CType(IRConstant.Float(0.0, irType), IRValue), CType(IRConstant.Int(0, irType.BitWidth), IRValue))
+            Dim isNeg As IRCompareOp = If(argType.IsFloat, IRCompareOp.OLT, IRCompareOp.SLT)
+            If name = "neg" Then
+                Return EmitBinary(ctx, If(argType.IsFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
+            End If
+            Dim cmp = EmitCompare(ctx, isNeg, x, zero, irType)
+            Dim negX = EmitBinary(ctx, If(argType.IsFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
+            Return EmitSelect(ctx, cmp, negX, x, irType)
+        End Function
+
+        Private Function EmitComparison(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim argType = TypeOfExpr(callExpr.Arguments(0))
+            Dim irType = argType.IRType
+            Dim result As IRValue = Nothing
+            For i As Integer = 0 To args.Count - 2
+                Dim op = MapCompareOp(name, argType)
+                Dim cmp = EmitCompare(ctx, op, args(i), args(i + 1), irType)
+                If result Is Nothing Then
+                    result = cmp
+                Else
+                    result = EmitBinary(ctx, IRBinaryOp.[And], result, cmp, IRType.I1)
+                End If
+            Next
+            Return result
+        End Function
+
+        Private Function MapCompareOp(name As String, argType As AxType) As IRCompareOp
+            If argType.IsFloat Then
+                Select Case name
+                    Case "=" : Return IRCompareOp.OEQ
+                    Case "!=" : Return IRCompareOp.UNE
+                    Case "<" : Return IRCompareOp.OLT
+                    Case "<=" : Return IRCompareOp.OLE
+                    Case ">" : Return IRCompareOp.OGT
+                    Case Else : Return IRCompareOp.OGE
+                End Select
+            End If
+            Select Case name
+                Case "=" : Return IRCompareOp.EQ
+                Case "!=" : Return IRCompareOp.NE
+                Case "<" : Return IRCompareOp.SLT
+                Case "<=" : Return IRCompareOp.SLE
+                Case ">" : Return IRCompareOp.SGT
+                Case Else : Return IRCompareOp.SGE
+            End Select
+        End Function
+
+        Private Function EmitBooleanBuiltin(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            If name = "not" Then
+                Return EmitBinary(ctx, IRBinaryOp.[Xor], args(0), IRConstant.Bool(True), IRType.I1)
+            End If
+            Return EmitBinary(ctx, IRBinaryOp.[Xor], args(0), args(1), IRType.I1)
+        End Function
+
+        Private Function EmitToF64(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim src = TypeOfExpr(callExpr.Arguments(0))
+            If src.IsInteger Then
+                Return EmitCast(ctx, IRCastOp.SIToFP, args(0), src.IRType, IRType.Double)
+            End If
+            If src.IsFloat AndAlso src.IRType.Kind = IRTypeKind.Float32 Then
+                Return EmitCast(ctx, IRCastOp.FPExt, args(0), src.IRType, IRType.Double)
+            End If
+            Return args(0)
+        End Function
+
+        Private Function EmitToInt(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim src = TypeOfExpr(callExpr.Arguments(0))
+            If src.IsFloat Then
+                Return EmitCast(ctx, IRCastOp.FPToSI, args(0), src.IRType, IRType.I64)
+            End If
+            If src.IsInteger AndAlso src.IRType.BitWidth <> 64 Then
+                Dim op = If(src.IRType.BitWidth < 64, IRCastOp.SExt, IRCastOp.Trunc)
+                Return EmitCast(ctx, op, args(0), src.IRType, IRType.I64)
+            End If
+            Return args(0)
+        End Function
+
+        Private Function EmitParity(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            Dim args = EvalArgs(ctx, callExpr)
+            Dim irType = TypeOfExpr(callExpr.Arguments(0)).IRType
+            Dim low = EmitBinary(ctx, IRBinaryOp.[And], args(0), IRConstant.Int(1, irType.BitWidth), irType)
+            Dim op = If(name = "even?", IRCompareOp.EQ, IRCompareOp.NE)
+            Return EmitCompare(ctx, op, low, IRConstant.Int(0, irType.BitWidth), irType)
+        End Function
+
+        Private Function EmitPrintCall(ctx As FunctionContext, name As String, callExpr As CallExprNode) As IRValue
+            If callExpr.Arguments.Count = 1 Then
+                Dim v = EmitExpr(ctx, callExpr.Arguments(0))
+                Dim argType = TypeOfExpr(callExpr.Arguments(0))
+                EmitPrintValue(ctx, v, argType)
+            End If
+            If String.Equals(name, "println", StringComparison.Ordinal) Then
+                EmitRuntimeCall(ctx, "putchar", IRType.I32, IRConstant.Int(10, 32))
+            End If
+            Return Nothing
+        End Function
+
+        Private Sub EmitPrintValue(ctx As FunctionContext, value As IRValue, argType As AxType)
+            If argType.IsInteger Then
+                Dim asI64 As IRValue = value
+                If argType.IRType.BitWidth < 64 Then
+                    asI64 = EmitCast(ctx, IRCastOp.SExt, value, argType.IRType, IRType.I64)
+                ElseIf argType.IRType.BitWidth > 64 Then
+                    asI64 = EmitCast(ctx, IRCastOp.Trunc, value, argType.IRType, IRType.I64)
+                End If
+                EmitRuntimeCall(ctx, RtPrintI64, IRType.Void, asI64)
+            ElseIf argType.IsBool Then
+                EmitRuntimeCall(ctx, RtPrintBool, IRType.Void, value)
+            ElseIf argType.IsStr Then
+                EmitRuntimeCall(ctx, RtPrintStr, IRType.Void, value)
+            Else
+                Fail(New SourceSpan(New SourcePosition(1, 1, 0), New SourcePosition(1, 1, 0)), DiagnosticCodes.IRUnsupported, "printing this value type is not supported by the LLVM backend", Nothing)
+            End If
+        End Sub
+
+        Private Function EmitAssert(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
+            Dim cond = EmitExpr(ctx, callExpr.Arguments(0))
+            Dim contBlock = NewBlock(ctx, "assert_ok")
+            Dim failBlock = NewBlock(ctx, "assert_fail")
+            EmitCondBr(ctx, cond, contBlock.Label, failBlock.Label)
+            SwitchBlock(ctx, failBlock)
+            EmitRuntimeCall(ctx, "abort", IRType.Void)
+            EmitRawUnreachable(ctx)
+            SwitchBlock(ctx, contBlock)
+            Return Nothing
+        End Function
+
+        Private Function EmitIf(ctx As FunctionContext, expr As IfExprNode) As IRValue
+            Dim condVal = EmitExpr(ctx, expr.Condition)
+            Dim resType = TypeOfExpr(expr)
+            Dim resultSlot As IRRegister = Nothing
+            If Not resType.IsVoid Then resultSlot = EmitAlloca(ctx, resType.IRType, "ifr")
+
+            Dim thenBlock = NewBlock(ctx, "then")
+            Dim elseBlock = NewBlock(ctx, "else")
+            Dim mergeBlock = NewBlock(ctx, "ifend")
+            EmitCondBr(ctx, condVal, thenBlock.Label, elseBlock.Label)
+
+            SwitchBlock(ctx, thenBlock)
+            Dim thenValue = EmitExpr(ctx, expr.ThenBranch)
+            If Not ctx.BlockTerminated Then
+                If resultSlot IsNot Nothing Then EmitStore(ctx, resultSlot, resType.IRType, thenValue)
+                EmitBr(ctx, mergeBlock.Label)
+            End If
+
+            SwitchBlock(ctx, elseBlock)
+            Dim elseValue = EmitExpr(ctx, expr.ElseBranch)
+            If Not ctx.BlockTerminated Then
+                If resultSlot IsNot Nothing Then EmitStore(ctx, resultSlot, resType.IRType, elseValue)
+                EmitBr(ctx, mergeBlock.Label)
+            End If
+
+            SwitchBlock(ctx, mergeBlock)
+            If resType.IsBottom Then
+                EmitRawUnreachable(ctx)
+                Return Nothing
+            End If
+            If resultSlot IsNot Nothing Then Return EmitLoad(ctx, resultSlot, resType.IRType)
+            Return Nothing
+        End Function
+
+        Private Function EmitWhen(ctx As FunctionContext, expr As WhenExprNode) As IRValue
+            Dim condVal = EmitExpr(ctx, expr.Condition)
+            Dim thenBlock = NewBlock(ctx, "when_then")
+            Dim mergeBlock = NewBlock(ctx, "when_end")
+            EmitCondBr(ctx, condVal, thenBlock.Label, mergeBlock.Label)
+            SwitchBlock(ctx, thenBlock)
+            EmitExprList(ctx, expr.Body)
+            If Not ctx.BlockTerminated Then EmitBr(ctx, mergeBlock.Label)
+            SwitchBlock(ctx, mergeBlock)
+            Return Nothing
+        End Function
+
+        Private Function EmitWhile(ctx As FunctionContext, expr As WhileExprNode) As IRValue
+            Dim condBlock = NewBlock(ctx, "while_cond")
+            Dim bodyBlock = NewBlock(ctx, "while_body")
+            Dim exitBlock = NewBlock(ctx, "while_exit")
+            EmitBr(ctx, condBlock.Label)
+
+            SwitchBlock(ctx, condBlock)
+            Dim condVal = EmitExpr(ctx, expr.Condition)
+            EmitCondBr(ctx, condVal, bodyBlock.Label, exitBlock.Label)
+
+            SwitchBlock(ctx, bodyBlock)
+            EmitExprList(ctx, expr.Body)
+            If Not ctx.BlockTerminated Then EmitBr(ctx, condBlock.Label)
+
+            SwitchBlock(ctx, exitBlock)
+            Return Nothing
+        End Function
+
+        Private Function EmitLet(ctx As FunctionContext, expr As LetExprNode) As IRValue
+            ctx.PushScope()
+            For Each binding In expr.Bindings
+                Dim value = EmitExpr(ctx, binding.Value)
+                Dim bt = TypeOfExpr(binding.Value)
+                Dim slot = EmitAlloca(ctx, bt.IRType, "let")
+                EmitStore(ctx, slot, bt.IRType, value)
+                ctx.AddVariable(binding.Name, bt, slot)
+            Next
+            Dim result = EmitExprList(ctx, expr.Body)
+            ctx.PopScope()
+            Return result
+        End Function
+
+        Private Function EmitLoop(ctx As FunctionContext, expr As LoopExprNode) As IRValue
+            ctx.PushScope()
+            Dim slots As New List(Of VariableSlot)()
+            For Each binding In expr.Bindings
+                Dim value = EmitExpr(ctx, binding.Value)
+                Dim bt = TypeOfExpr(binding.Value)
+                Dim slot = EmitAlloca(ctx, bt.IRType, "loopvar")
+                EmitStore(ctx, slot, bt.IRType, value)
+                ctx.AddVariable(binding.Name, bt, slot)
+                slots.Add(New VariableSlot With {.Name = binding.Name, .ValueType = bt, .Slot = slot})
+            Next
+
+            Dim headerBlock = NewBlock(ctx, "loop_header")
+            Dim loopCtx As New LoopContext With {
+                .HeaderLabel = headerBlock.Label,
+                .Slots = slots
+            }
+            ctx.LoopStack.Push(loopCtx)
+            EmitBr(ctx, headerBlock.Label)
+            SwitchBlock(ctx, headerBlock)
+
+            Dim bodyValue = EmitExprList(ctx, expr.Body)
+            ctx.LoopStack.Pop()
+            ctx.PopScope()
+
+            Dim resType = TypeOfExpr(expr)
+            Dim resultSlot As IRRegister = Nothing
+            If Not resType.IsVoid Then resultSlot = EmitAlloca(ctx, resType.IRType, "loopres")
+
+            Dim exitBlock = NewBlock(ctx, "loop_exit")
+            If Not ctx.BlockTerminated Then
+                If resultSlot IsNot Nothing Then EmitStore(ctx, resultSlot, resType.IRType, bodyValue)
+                EmitBr(ctx, exitBlock.Label)
+            End If
+
+            SwitchBlock(ctx, exitBlock)
+            If resType.IsBottom Then
+                EmitRawUnreachable(ctx)
+                Return Nothing
+            End If
+            If resultSlot IsNot Nothing Then Return EmitLoad(ctx, resultSlot, resType.IRType)
+            Return Nothing
+        End Function
+
+        Private Function EmitRecur(ctx As FunctionContext, expr As RecurExprNode) As IRValue
+            If ctx.LoopStack.Count = 0 Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "recur is only valid inside loop", Nothing)
+            End If
+            Dim loopCtx = ctx.LoopStack.Peek()
+            Dim args = EvalArgs(ctx, CType(expr.Arguments, IEnumerable(Of ExprNode)))
+            If args.Count <> loopCtx.Slots.Count Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "recur argument count mismatch", Nothing)
+            End If
+            For i As Integer = 0 To args.Count - 1
+                Dim slot = loopCtx.Slots(i)
+                EmitStore(ctx, slot.Slot, slot.ValueType.IRType, args(i))
+            Next
+            EmitBr(ctx, loopCtx.HeaderLabel)
+            Return Nothing
+        End Function
+
+        Private Function EmitFor(ctx As FunctionContext, expr As ForExprNode) As IRValue
+            Dim callExpr = DirectCast(expr.Collection, CallExprNode)
+            Dim argVals = EvalArgs(ctx, callExpr)
+            Dim startVal As IRValue
+            Dim endVal As IRValue
+            Dim stepValue As Long
+
+            Select Case argVals.Count
+                Case 1
+                    startVal = IRConstant.Int(0, 64)
+                    endVal = argVals(0)
+                    stepValue = 1
+                Case 2
+                    startVal = argVals(0)
+                    endVal = argVals(1)
+                    stepValue = 1
+                Case Else
+                    startVal = argVals(0)
+                    endVal = argVals(1)
+                    Dim stepLit = DirectCast(callExpr.Arguments(2), IntegerLiteralExprNode)
+                    If stepLit.Value < New BigInteger(Long.MinValue) OrElse stepLit.Value > New BigInteger(Long.MaxValue) Then
+                        Fail(callExpr.Arguments(2).Span, DiagnosticCodes.IRTypeMismatch, "range step is out of 64-bit range", Nothing)
+                    End If
+                    stepValue = CType(stepLit.Value, Long)
+            End Select
+
+            Dim indexSlot = EmitAlloca(ctx, IRType.I64, "for_i")
+            EmitStore(ctx, indexSlot, IRType.I64, startVal)
+            Dim stepConst As New IRConstant(IRType.I64, stepValue.ToString(CultureInfo.InvariantCulture))
+
+            ctx.PushScope()
+            Dim vp = TryCast(expr.Pattern, VariablePatternNode)
+            If vp IsNot Nothing Then
+                ctx.AddVariable(vp.Name, AxType.IntegerType(IRType.I64), indexSlot)
+            End If
+
+            Dim headerBlock = NewBlock(ctx, "for_cond")
+            Dim bodyBlock = NewBlock(ctx, "for_body")
+            Dim exitBlock = NewBlock(ctx, "for_exit")
+            EmitBr(ctx, headerBlock.Label)
+
+            SwitchBlock(ctx, headerBlock)
+            Dim iVal = EmitLoad(ctx, indexSlot, IRType.I64)
+            Dim op = If(stepValue > 0, IRCompareOp.SLT, IRCompareOp.SGT)
+            Dim cond = EmitCompare(ctx, op, iVal, endVal, IRType.I64)
+            EmitCondBr(ctx, cond, bodyBlock.Label, exitBlock.Label)
+
+            SwitchBlock(ctx, bodyBlock)
+            EmitExprList(ctx, expr.Body)
+            If Not ctx.BlockTerminated Then
+                Dim cur = EmitLoad(ctx, indexSlot, IRType.I64)
+                Dim nextVal = EmitBinary(ctx, IRBinaryOp.[Add], cur, stepConst, IRType.I64)
+                EmitStore(ctx, indexSlot, IRType.I64, nextVal)
+                EmitBr(ctx, headerBlock.Label)
+            End If
+
+            ctx.PopScope()
+            SwitchBlock(ctx, exitBlock)
+            Return Nothing
+        End Function
+
+        Private Function EmitCond(ctx As FunctionContext, expr As CondExprNode) As IRValue
+            Dim resType = TypeOfExpr(expr)
+            Dim resultSlot As IRRegister = Nothing
+            If Not resType.IsVoid Then resultSlot = EmitAlloca(ctx, resType.IRType, "condr")
+            Dim mergeBlock = NewBlock(ctx, "cond_end")
+
+            For Each clause In expr.Clauses
+                If ctx.BlockTerminated Then Exit For
+                Dim condVal = EmitExpr(ctx, clause.Condition)
+                Dim thenBlock = NewBlock(ctx, "cond_then")
+                Dim nextBlock = NewBlock(ctx, "cond_next")
+                EmitCondBr(ctx, condVal, thenBlock.Label, nextBlock.Label)
+
+                SwitchBlock(ctx, thenBlock)
+                Dim val = EmitExpr(ctx, clause.Result)
+                If Not ctx.BlockTerminated Then
+                    If resultSlot IsNot Nothing Then EmitStore(ctx, resultSlot, resType.IRType, val)
+                    EmitBr(ctx, mergeBlock.Label)
+                End If
+                SwitchBlock(ctx, nextBlock)
+            Next
+
+            If Not ctx.BlockTerminated Then
+                Dim elseVal = EmitExpr(ctx, expr.ElseBody)
+                If Not ctx.BlockTerminated Then
+                    If resultSlot IsNot Nothing Then EmitStore(ctx, resultSlot, resType.IRType, elseVal)
+                    EmitBr(ctx, mergeBlock.Label)
+                End If
+            End If
+
+            SwitchBlock(ctx, mergeBlock)
+            If resType.IsBottom Then
+                EmitRawUnreachable(ctx)
+                Return Nothing
+            End If
+            If resultSlot IsNot Nothing Then Return EmitLoad(ctx, resultSlot, resType.IRType)
+            Return Nothing
+        End Function
+
+        Private Function EmitLogical(ctx As FunctionContext, expr As LogicalExprNode) As IRValue
+            If expr.Operands.Count = 0 Then
+                Return IRConstant.Bool(expr.LogicalOperator = LogicalOperatorKind.LogicalAnd)
+            End If
+            If expr.Operands.Count = 1 Then
+                Return EmitExpr(ctx, expr.Operands(0))
+            End If
+
+            Dim isAnd = expr.LogicalOperator = LogicalOperatorKind.LogicalAnd
+            Dim resultSlot = EmitAlloca(ctx, IRType.I1, "logic")
+            Dim mergeBlock = NewBlock(ctx, "logic_end")
+
+            For i As Integer = 0 To expr.Operands.Count - 2
+                If ctx.BlockTerminated Then Exit For
+                Dim val = EmitExpr(ctx, expr.Operands(i))
+                Dim nextBlock = NewBlock(ctx, "logic_next")
+                Dim shortBlock = NewBlock(ctx, "logic_short")
+                If isAnd Then
+                    EmitCondBr(ctx, val, nextBlock.Label, shortBlock.Label)
+                Else
+                    EmitCondBr(ctx, val, shortBlock.Label, nextBlock.Label)
+                End If
+
+                SwitchBlock(ctx, shortBlock)
+                EmitStore(ctx, resultSlot, IRType.I1, IRConstant.Bool(Not isAnd))
+                EmitBr(ctx, mergeBlock.Label)
+                SwitchBlock(ctx, nextBlock)
+            Next
+
+            If Not ctx.BlockTerminated Then
+                Dim lastVal = EmitExpr(ctx, expr.Operands(expr.Operands.Count - 1))
+                If Not ctx.BlockTerminated Then
+                    EmitStore(ctx, resultSlot, IRType.I1, lastVal)
+                    EmitBr(ctx, mergeBlock.Label)
+                End If
+            End If
+
+            SwitchBlock(ctx, mergeBlock)
+            Return EmitLoad(ctx, resultSlot, IRType.I1)
+        End Function
+
+    End Class
+
+End Namespace

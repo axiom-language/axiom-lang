@@ -1,0 +1,743 @@
+Option Strict On
+Option Explicit On
+Option Infer On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.Linq
+Imports System.Numerics
+Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM.IR
+Imports Axiom.Syntax
+
+Namespace CodeGen
+
+    Friend NotInheritable Class InferScope
+        Public ReadOnly Parent As InferScope
+        Public ReadOnly Vars As New Dictionary(Of String, AxType)(StringComparer.Ordinal)
+
+        Public Sub New(parent As InferScope)
+            Me.Parent = parent
+        End Sub
+
+        Public Function TryLookup(name As String, ByRef found As AxType) As Boolean
+            Dim current As InferScope = Me
+            While current IsNot Nothing
+                If current.Vars.TryGetValue(name, found) Then Return True
+                current = current.Parent
+            End While
+            found = Nothing
+            Return False
+        End Function
+    End Class
+
+    Friend Partial Class LlvmIRGenerator
+
+        Private ReadOnly _program As ProgramNode
+        Private ReadOnly _bag As DiagnosticBag
+        Private ReadOnly _moduleName As String
+        Private ReadOnly _sourceFileName As String
+
+        Private _module As IRModule
+        Private ReadOnly _forms As New List(Of AstNode)()
+        Private ReadOnly _functions As New Dictionary(Of String, FunctionSignature)(StringComparer.Ordinal)
+        Private ReadOnly _globals As New Dictionary(Of String, GlobalBinding)(StringComparer.Ordinal)
+        Private ReadOnly _exprTypes As New Dictionary(Of ExprNode, AxType)()
+        Private ReadOnly _inferLoopStack As New Stack(Of List(Of AxType))()
+
+        Private _stringGlobals As Dictionary(Of String, String)
+        Private _stringCounter As Integer
+        Private _runtimeReady As Boolean
+
+        Private Const RtPrintStr As String = "axm_rt_print_str"
+        Private Const RtPrintU64 As String = "axm_rt_print_u64"
+        Private Const RtPrintI64 As String = "axm_rt_print_i64"
+        Private Const RtPrintBool As String = "axm_rt_print_bool"
+        Private Const RtReadInt As String = "axm_rt_read_int"
+
+        Public Sub New(program As ProgramNode, bag As DiagnosticBag, Optional moduleName As String = "axiom_module", Optional sourceFileName As String = Nothing)
+            Me._program = program
+            Me._bag = bag
+            Me._moduleName = If(String.IsNullOrWhiteSpace(moduleName), "axiom_module", moduleName)
+            Me._sourceFileName = If(String.IsNullOrWhiteSpace(sourceFileName), Me._moduleName, sourceFileName)
+        End Sub
+
+        Friend Function Generate() As IRModule
+            FlattenForms(_program.Forms)
+            CollectDefinitions()
+            InferAll()
+            EmitModule()
+            Return _module
+        End Function
+
+        Private Sub FlattenForms(forms As IEnumerable(Of AstNode))
+            For Each form In forms
+                Dim modDecl = TryCast(form, ModuleDeclaration)
+                If modDecl IsNot Nothing Then
+                    FlattenForms(modDecl.Forms)
+                Else
+                    _forms.Add(form)
+                End If
+            Next
+        End Sub
+
+        Private Sub CollectDefinitions()
+            For Each form In _forms
+                Dim defn = TryCast(form, DefnDeclaration)
+                If defn IsNot Nothing Then
+                    If _functions.ContainsKey(defn.Name) Then
+                        Fail(defn.Span, DiagnosticCodes.IRUnsupported, "duplicate function definition '" & defn.Name & "'", "top-level names must be unique")
+                    End If
+                    Dim sig As New FunctionSignature With {
+                        .Name = defn.Name,
+                        .IRName = MangleGlobal("axm_fn_", defn.Name),
+                        .ReturnType = ResolveType(defn.ReturnType, defn.ReturnType.Span, "return type of '" & defn.Name & "'"),
+                        .Declaration = defn
+                    }
+                    For Each p In defn.Parameters
+                        Dim pt = ResolveType(p.TypeAnnotation, p.Span, "parameter '" & p.Name & "' of '" & defn.Name & "'")
+                        If pt.IsVoid Then
+                            Fail(p.Span, DiagnosticCodes.IRUnsupported, "Unit is not a valid function parameter type", "use a value type such as Int, Bool, F64 or Str")
+                        End If
+                        sig.ParameterTypes.Add(pt)
+                    Next
+                    _functions(defn.Name) = sig
+                End If
+            Next
+
+            For Each form In _forms
+                Dim defDecl = TryCast(form, DefDeclaration)
+                If defDecl IsNot Nothing Then
+                    If _globals.ContainsKey(defDecl.Name) OrElse _functions.ContainsKey(defDecl.Name) Then
+                        Fail(defDecl.Span, DiagnosticCodes.IRUnsupported, "duplicate top-level name '" & defDecl.Name & "'", "top-level names must be unique")
+                    End If
+                    Dim t = ResolveType(defDecl.TypeAnnotation, defDecl.TypeAnnotation.Span, "type of '" & defDecl.Name & "'")
+                    If t.IsVoid Then Fail(defDecl.Span, DiagnosticCodes.IRUnsupported, "def value must have a value type", "Unit is not a valid global value type")
+                    _globals(defDecl.Name) = New GlobalBinding With {
+                        .Name = defDecl.Name,
+                        .IRName = MangleGlobal("axm_g_", defDecl.Name),
+                        .ValueType = t,
+                        .Declaration = defDecl
+                    }
+                End If
+            Next
+
+            For Each form In _forms
+                If TypeOf form Is DataDeclaration Then
+                    Fail(form.Span, DiagnosticCodes.IRUnsupported,
+                         "data declarations (algebraic data types) are not supported by the LLVM backend yet",
+                         "the current LLVM backend supports Int, Bool, F64, Str, functions, def, let, if/when/cond, and/or, loop/recur, while, for over range, println/print, read_int and arithmetic")
+                End If
+            Next
+        End Sub
+
+        Private Function MangleGlobal(prefix As String, name As String) As String
+            Dim sb As New System.Text.StringBuilder(prefix)
+            For Each ch In name
+                Dim code = AscW(ch)
+                Dim isLetter = (code >= 48 AndAlso code <= 57) OrElse (code >= 65 AndAlso code <= 90) OrElse (code >= 97 AndAlso code <= 122) OrElse code = 95
+                If isLetter Then
+                    sb.Append(ch)
+                Else
+                    sb.Append("_x").Append(code.ToString("X4"))
+                End If
+            Next
+            Return sb.ToString()
+        End Function
+
+        Private Function ResolveType(node As TypeNode, span As SourceSpan, context As String) As AxType
+            Dim unitType = TryCast(node, UnitTypeNode)
+            If unitType IsNot Nothing Then Return AxType.UnitType
+
+            Dim named = TryCast(node, NamedTypeNode)
+            If named IsNot Nothing Then
+                If named.IsTypeVariable Then
+                    Fail(span, DiagnosticCodes.IRUnsupported, "generic type variable '" & named.Name & "' is not supported by the LLVM backend", "use a concrete type such as Int, Bool, F64 or Str")
+                End If
+                Select Case named.Name
+                    Case "Unit"
+                        Return AxType.UnitType
+                    Case "Bool"
+                        Return AxType.BoolType
+                    Case "Str"
+                        Return AxType.StrType
+                    Case "F64"
+                        Return AxType.FloatType(IRType.Double)
+                    Case "F32"
+                        Return AxType.FloatType(IRType.Float)
+                    Case "Int"
+                        Return AxType.IntegerType(IRType.I64)
+                    Case "I8", "U8"
+                        Return AxType.IntegerType(IRType.I8)
+                    Case "I16", "U16"
+                        Return AxType.IntegerType(IRType.I16)
+                    Case "I32", "U32"
+                        Return AxType.IntegerType(IRType.I32)
+                    Case "I64", "U64"
+                        Return AxType.IntegerType(IRType.I64)
+                    Case Else
+                        Fail(span, DiagnosticCodes.IRUnsupported, "type '" & named.Name & "' is not supported by the LLVM backend for " & context,
+                             "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit")
+                End Select
+            End If
+
+            Fail(span, DiagnosticCodes.IRUnsupported, "this type form is not supported by the LLVM backend for " & context,
+                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit")
+            Return AxType.BottomType
+        End Function
+
+        Private Sub InferAll()
+            For Each form In _forms
+                Dim defn = TryCast(form, DefnDeclaration)
+                If defn IsNot Nothing Then InferFunctionBody(defn)
+            Next
+            For Each form In _forms
+                Dim defDecl = TryCast(form, DefDeclaration)
+                If defDecl IsNot Nothing Then
+                    Dim g = _globals(defDecl.Name)
+                    Dim valueType = InferExpr(defDecl.Value, New InferScope(Nothing))
+                    EnsureAssignable(g.ValueType, valueType, defDecl.Value.Span, "value of def '" & defDecl.Name & "'")
+                End If
+            Next
+            For Each form In _forms
+                Dim expr = TryCast(form, ExprNode)
+                If expr IsNot Nothing Then
+                    InferExpr(expr, New InferScope(Nothing))
+                End If
+            Next
+        End Sub
+
+        Private Sub InferFunctionBody(defn As DefnDeclaration)
+            Dim sig = _functions(defn.Name)
+            Dim scope As New InferScope(Nothing)
+            For i As Integer = 0 To defn.Parameters.Count - 1
+                Dim p = defn.Parameters(i)
+                If scope.Vars.ContainsKey(p.Name) Then
+                    Fail(p.Span, DiagnosticCodes.IRUnsupported, "duplicate parameter name '" & p.Name & "'", "parameter names must be unique")
+                End If
+                scope.Vars(p.Name) = sig.ParameterTypes(i)
+            Next
+            Dim bodyType = InferExprList(defn.Body, scope)
+            Dim lastSpan = If(defn.Body.Count > 0, defn.Body(defn.Body.Count - 1).Span, defn.Span)
+            EnsureAssignable(sig.ReturnType, bodyType, lastSpan, "return value of '" & defn.Name & "'")
+        End Sub
+
+        Private Function InferExprList(list As List(Of ExprNode), scope As InferScope) As AxType
+            Dim last As AxType = AxType.UnitType
+            For Each expr In list
+                last = InferExpr(expr, scope)
+            Next
+            Return last
+        End Function
+
+        Private Function TypeOfExpr(expr As ExprNode) As AxType
+            Dim t As AxType = Nothing
+            If _exprTypes.TryGetValue(expr, t) Then Return t
+            Throw New InvalidOperationException("internal error: expression has no inferred type: " & expr.GetType().Name)
+        End Function
+
+        Private Function InferExpr(expr As ExprNode, scope As InferScope) As AxType
+            Dim result As AxType = AxType.BottomType
+
+            If TypeOf expr Is ErrorExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRCompileFailure, "cannot compile an error expression", "fix parse errors first")
+            ElseIf TypeOf expr Is UnitLiteralExprNode Then
+                result = AxType.UnitType
+            ElseIf TypeOf expr Is IntegerLiteralExprNode Then
+                result = InferIntegerLiteral(DirectCast(expr, IntegerLiteralExprNode))
+            ElseIf TypeOf expr Is DecimalLiteralExprNode Then
+                result = InferDecimalLiteral(DirectCast(expr, DecimalLiteralExprNode))
+            ElseIf TypeOf expr Is StringLiteralExprNode Then
+                result = AxType.StrType
+            ElseIf TypeOf expr Is BoolLiteralExprNode Then
+                result = AxType.BoolType
+            ElseIf TypeOf expr Is CharLiteralExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "Char literals are not supported by the LLVM backend yet", "use Str or Int values")
+            ElseIf TypeOf expr Is NameExprNode Then
+                result = InferName(DirectCast(expr, NameExprNode), scope)
+            ElseIf TypeOf expr Is CallExprNode Then
+                result = InferCall(DirectCast(expr, CallExprNode), scope)
+            ElseIf TypeOf expr Is IfExprNode Then
+                result = InferIf(DirectCast(expr, IfExprNode), scope)
+            ElseIf TypeOf expr Is WhenExprNode Then
+                result = InferWhen(DirectCast(expr, WhenExprNode), scope)
+            ElseIf TypeOf expr Is LetExprNode Then
+                result = InferLet(DirectCast(expr, LetExprNode), scope)
+            ElseIf TypeOf expr Is FnExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "first-class fn expressions/closures are not supported by the LLVM backend yet", "define a named top-level function with defn instead")
+            ElseIf TypeOf expr Is LoopExprNode Then
+                result = InferLoop(DirectCast(expr, LoopExprNode), scope)
+            ElseIf TypeOf expr Is RecurExprNode Then
+                result = InferRecur(DirectCast(expr, RecurExprNode), scope)
+            ElseIf TypeOf expr Is ForExprNode Then
+                result = InferFor(DirectCast(expr, ForExprNode), scope)
+            ElseIf TypeOf expr Is ForCollectExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "for_collect / Vec values are not supported by the LLVM backend yet", "use loop/recur with Int accumulators or for over range")
+            ElseIf TypeOf expr Is WhileExprNode Then
+                result = InferWhile(DirectCast(expr, WhileExprNode), scope)
+            ElseIf TypeOf expr Is MatchExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "match and algebraic data types are not supported by the LLVM backend yet", "use if/cond for the current backend")
+            ElseIf TypeOf expr Is CondExprNode Then
+                result = InferCond(DirectCast(expr, CondExprNode), scope)
+            ElseIf TypeOf expr Is LogicalExprNode Then
+                result = InferLogical(DirectCast(expr, LogicalExprNode), scope)
+            ElseIf TypeOf expr Is AtExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at/collections are not supported by the LLVM backend yet", "the current backend has no Vec/Arr/Map/Set runtime")
+            ElseIf TypeOf expr Is SetExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! and mutable containers are not supported by the LLVM backend yet", "use loop/recur bindings to carry updated state")
+            ElseIf TypeOf expr Is VecLiteralExprNode OrElse TypeOf expr Is MapLiteralExprNode OrElse TypeOf expr Is SetLiteralExprNode Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "collection literals are not supported by the LLVM backend yet", "the current backend has no Vec/Map/Set runtime")
+            Else
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "unsupported expression '" & expr.GetType().Name & "' in LLVM backend", Nothing)
+            End If
+
+            _exprTypes(expr) = result
+            Return result
+        End Function
+
+        Private Function InferIntegerLiteral(expr As IntegerLiteralExprNode) As AxType
+            Dim suffix = If(expr.Suffix, String.Empty).ToLowerInvariant()
+            Dim irType As IRType
+            Select Case suffix
+                Case "", "i64", "u64"
+                    irType = IRType.I64
+                Case "i8", "u8"
+                    irType = IRType.I8
+                Case "i16", "u16"
+                    irType = IRType.I16
+                Case "i32", "u32"
+                    irType = IRType.I32
+                Case Else
+                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "integer suffix '" & suffix & "' is not supported by the LLVM backend", Nothing)
+                    irType = IRType.I64
+            End Select
+
+            Dim bits = irType.BitWidth
+            Dim minValue As BigInteger
+            Dim maxValue As BigInteger
+            If bits = 64 Then
+                minValue = BigInteger.Parse("-9223372036854775808")
+                maxValue = BigInteger.Parse("9223372036854775807")
+            Else
+                minValue = -(BigInteger.One << (bits - 1))
+                maxValue = (BigInteger.One << (bits - 1)) - 1
+            End If
+            If expr.Value < minValue OrElse expr.Value > maxValue Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                     "integer literal " & expr.RawText & " is outside the signed 64-bit range supported by the LLVM backend",
+                     "arbitrary-precision Int is planned for a later backend stage; keep constants within [-9223372036854775808, 9223372036854775807]")
+            End If
+            Return AxType.IntegerType(irType)
+        End Function
+
+        Private Function InferDecimalLiteral(expr As DecimalLiteralExprNode) As AxType
+            Dim suffix = If(expr.Suffix, String.Empty).ToLowerInvariant()
+            If suffix = "f32" Then Return AxType.FloatType(IRType.Float)
+            Return AxType.FloatType(IRType.Double)
+        End Function
+
+        Private Function InferName(expr As NameExprNode, scope As InferScope) As AxType
+            If expr.Kind <> IdentifierKind.ValueIdentifier Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                     "only value identifiers are supported as value expressions in the LLVM backend (found " & expr.Kind.ToString() & " '" & expr.Text & "')",
+                     "constructors, field accessors, qualified names and symbolic operators-as-values are not supported yet")
+            End If
+            Dim localType As AxType = Nothing
+            If scope.TryLookup(expr.Text, localType) Then Return localType
+            Dim g As GlobalBinding = Nothing
+            If _globals.TryGetValue(expr.Text, g) Then Return g.ValueType
+            Fail(expr.Span, DiagnosticCodes.IRUndefinedName, "undefined variable '" & expr.Text & "'", "bind it with let/loop/defn parameters or declare a top-level def")
+            Return AxType.BottomType
+        End Function
+
+        Private Function InferCall(expr As CallExprNode, scope As InferScope) As AxType
+            Dim name = DirectCastName(expr.Callee)
+            If name Is Nothing Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                     "only direct calls to named functions and builtins are supported by the LLVM backend",
+                     "first-class function values/closures are not supported yet")
+            End If
+
+            Select Case name
+                Case "+", "-", "*"
+                    Return InferArithmetic(name, expr, scope)
+                Case "/"
+                    Return InferFloatDivision(expr, scope)
+                Case "div", "mod"
+                    Return InferIntegerDivMod(name, expr, scope)
+                Case "min", "max"
+                    Return InferMinMax(name, expr, scope)
+                Case "abs", "neg"
+                    Return InferUnaryNumeric(name, expr, scope)
+                Case "=", "!=", "<", "<=", ">", ">="
+                    Return InferComparison(name, expr, scope)
+                Case "not", "xor"
+                    Return InferBooleanBuiltin(name, expr, scope)
+                Case "toF64"
+                    Return InferToF64(expr, scope)
+                Case "toInt"
+                    Return InferToInt(expr, scope)
+                Case "toRat"
+                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "Rat values are not supported by the LLVM backend yet", "use F64 with toF64 or Int arithmetic")
+                Case "even?", "odd?"
+                    Return InferParity(name, expr, scope)
+                Case "println", "print"
+                    Return InferPrint(name, expr, scope)
+                Case "read_int"
+                    If expr.Arguments.Count <> 0 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "read_int takes no arguments", Nothing)
+                    Return AxType.IntegerType(IRType.I64)
+                Case "panic"
+                    If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "panic takes exactly one Str argument", Nothing)
+                    Dim argT = InferExpr(expr.Arguments(0), scope)
+                    EnsureAssignable(AxType.StrType, argT, expr.Arguments(0).Span, "panic argument")
+                    Return AxType.BottomType
+                Case "assert!"
+                    If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "assert! takes exactly one Bool argument", Nothing)
+                    Dim argT = InferExpr(expr.Arguments(0), scope)
+                    EnsureAssignable(AxType.BoolType, argT, expr.Arguments(0).Span, "assert! condition")
+                    Return AxType.UnitType
+                Case "pow", "gcd", "lcm", "sqrt", "floor", "ceil", "round", "trunc", "exp", "log", "sin", "cos", "tan", "total_cmp", "nan?"
+                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "builtin '" & name & "' is not supported by the LLVM backend yet", "only the current backend subset is available")
+            End Select
+
+            Dim sig As FunctionSignature = Nothing
+            If Not _functions.TryGetValue(name, sig) Then
+                Fail(expr.Span, DiagnosticCodes.IRUndefinedName, "undefined function '" & name & "'", "define it with defn or use a supported prelude builtin")
+            End If
+            If expr.Arguments.Count <> sig.ParameterTypes.Count Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch,
+                     "function '" & name & "' expects " & sig.ParameterTypes.Count & " argument(s), found " & expr.Arguments.Count,
+                     "check the defn signature")
+            End If
+            For i As Integer = 0 To expr.Arguments.Count - 1
+                Dim at = InferExpr(expr.Arguments(i), scope)
+                EnsureAssignable(sig.ParameterTypes(i), at, expr.Arguments(i).Span, "argument " & (i + 1).ToString() & " of '" & name & "'")
+            Next
+            Return sig.ReturnType
+        End Function
+
+        Private Function DirectCastName(node As ExprNode) As String
+            Dim n = TryCast(node, NameExprNode)
+            If n IsNot Nothing AndAlso (n.Kind = IdentifierKind.ValueIdentifier OrElse n.Kind = IdentifierKind.Symbolic) Then Return n.Text
+            Return Nothing
+        End Function
+
+        Private Function InferArithmetic(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If name = "-" Then
+                If expr.Arguments.Count < 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "- requires at least one argument", Nothing)
+            Else
+                If expr.Arguments.Count < 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires at least two arguments", Nothing)
+            End If
+            Dim t As AxType = Nothing
+            For Each arg In expr.Arguments
+                Dim at = InferExpr(arg, scope)
+                If Not at.IsNumeric Then Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "argument of '" & name & "' must be numeric, found " & at.Describe(), Nothing)
+                If t Is Nothing Then
+                    t = at
+                ElseIf Not t.SameAs(at) Then
+                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "mixed numeric types in '" & name & "': " & t.Describe() & " and " & at.Describe(), "the LLVM backend requires all operands to have the same type")
+                End If
+            Next
+            Return t
+        End Function
+
+        Private Function InferFloatDivision(expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "/ requires exactly two arguments", Nothing)
+            Dim a = InferExpr(expr.Arguments(0), scope)
+            Dim b = InferExpr(expr.Arguments(1), scope)
+            If Not (a.IsFloat AndAlso b.IsFloat) Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                     "exact rational division '/' is only supported for F32/F64 by the LLVM backend",
+                     "write (toF64 a) / (toF64 b) for floating point, or use (div a b) / (mod a b) for integer Euclidean division")
+            End If
+            EnsureAssignable(a, b, expr.Arguments(1).Span, "right operand of '/'")
+            Return a
+        End Function
+
+        Private Function InferIntegerDivMod(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly two arguments", Nothing)
+            Dim a = InferExpr(expr.Arguments(0), scope)
+            Dim b = InferExpr(expr.Arguments(1), scope)
+            If Not a.IsInteger OrElse Not b.IsInteger Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires integer operands", Nothing)
+            End If
+            EnsureAssignable(a, b, expr.Arguments(1).Span, "right operand of '" & name & "'")
+            Return a
+        End Function
+
+        Private Function InferMinMax(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count < 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires at least two arguments", Nothing)
+            Dim t As AxType = Nothing
+            For Each arg In expr.Arguments
+                Dim at = InferExpr(arg, scope)
+                If Not at.IsNumeric Then Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, name & " requires numeric arguments", Nothing)
+                If t Is Nothing Then
+                    t = at
+                Else
+                    EnsureAssignable(t, at, arg.Span, "argument of '" & name & "'")
+                End If
+            Next
+            Return t
+        End Function
+
+        Private Function InferUnaryNumeric(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly one argument", Nothing)
+            Dim t = InferExpr(expr.Arguments(0), scope)
+            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires a numeric argument", Nothing)
+            Return t
+        End Function
+
+        Private Function InferComparison(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If name = "!=" Then
+                If expr.Arguments.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "!= accepts exactly two arguments", "use (not (= a b)) for equality")
+            ElseIf expr.Arguments.Count < 2 Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires at least two arguments", Nothing)
+            End If
+
+            Dim t As AxType = Nothing
+            For Each arg In expr.Arguments
+                Dim at = InferExpr(arg, scope)
+                If t Is Nothing Then
+                    t = at
+                Else
+                    EnsureAssignable(t, at, arg.Span, "chained comparison '" & name & "'")
+                End If
+            Next
+
+            If t.Kind = AxKind.Str Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "comparison '" & name & "' on Str is not supported by the LLVM backend yet", "compare Int/Bool/F64 values")
+            End If
+            If t.Kind = AxKind.Bool AndAlso name <> "=" AndAlso name <> "!=" Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "Bool supports only = and != comparisons", Nothing)
+            End If
+            If Not t.IsNumeric AndAlso Not t.IsBool Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "unsupported operand type " & t.Describe() & " for comparison", Nothing)
+            End If
+            Return AxType.BoolType
+        End Function
+
+        Private Function InferBooleanBuiltin(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            Dim expected = If(name = "not", 1, 2)
+            If expr.Arguments.Count <> expected Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly " & expected & " argument(s)", Nothing)
+            For Each arg In expr.Arguments
+                Dim at = InferExpr(arg, scope)
+                EnsureAssignable(AxType.BoolType, at, arg.Span, "argument of '" & name & "'")
+            Next
+            Return AxType.BoolType
+        End Function
+
+        Private Function InferToF64(expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires exactly one argument", Nothing)
+            Dim t = InferExpr(expr.Arguments(0), scope)
+            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toF64 requires a numeric argument", Nothing)
+            Return AxType.FloatType(IRType.Double)
+        End Function
+
+        Private Function InferToInt(expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "toInt requires exactly one argument", Nothing)
+            Dim t = InferExpr(expr.Arguments(0), scope)
+            If Not t.IsNumeric Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "toInt requires a numeric argument", Nothing)
+            Return AxType.IntegerType(IRType.I64)
+        End Function
+
+        Private Function InferParity(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " requires exactly one argument", Nothing)
+            Dim t = InferExpr(expr.Arguments(0), scope)
+            If Not t.IsInteger Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires an integer argument", Nothing)
+            Return AxType.BoolType
+        End Function
+
+        Private Function InferPrint(name As String, expr As CallExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count > 1 Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, name & " currently accepts at most one argument in the LLVM backend", Nothing)
+            End If
+            If expr.Arguments.Count = 1 Then
+                Dim at = InferExpr(expr.Arguments(0), scope)
+                If at.IsFloat Then
+                    Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, name & " of F64/F32 values is not supported by the LLVM backend yet", "print Int, Bool or Str values")
+                End If
+                If Not (at.IsInteger OrElse at.IsBool OrElse at.IsStr) Then
+                    Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires an Int, Bool or Str argument, found " & at.Describe(), Nothing)
+                End If
+            End If
+            Return AxType.UnitType
+        End Function
+
+        Private Function InferIf(expr As IfExprNode, scope As InferScope) As AxType
+            Dim ct = InferExpr(expr.Condition, scope)
+            EnsureAssignable(AxType.BoolType, ct, expr.Condition.Span, "if condition")
+            Dim t1 = InferExpr(expr.ThenBranch, scope)
+            Dim t2 = InferExpr(expr.ElseBranch, scope)
+            Return JoinTypes(t1, t2, expr.Span, "if branches")
+        End Function
+
+        Private Function InferWhen(expr As WhenExprNode, scope As InferScope) As AxType
+            Dim ct = InferExpr(expr.Condition, scope)
+            EnsureAssignable(AxType.BoolType, ct, expr.Condition.Span, "when condition")
+            InferExprList(expr.Body, scope)
+            Return AxType.UnitType
+        End Function
+
+        Private Function InferWhile(expr As WhileExprNode, scope As InferScope) As AxType
+            Dim ct = InferExpr(expr.Condition, scope)
+            EnsureAssignable(AxType.BoolType, ct, expr.Condition.Span, "while condition")
+            InferExprList(expr.Body, scope)
+            Return AxType.UnitType
+        End Function
+
+        Private Function InferCond(expr As CondExprNode, scope As InferScope) As AxType
+            Dim resultType As AxType = Nothing
+            For Each clause In expr.Clauses
+                Dim ct = InferExpr(clause.Condition, scope)
+                EnsureAssignable(AxType.BoolType, ct, clause.Condition.Span, "cond condition")
+                Dim rt = InferExpr(clause.Result, scope)
+                If resultType Is Nothing Then
+                    resultType = rt
+                Else
+                    resultType = JoinTypes(resultType, rt, clause.Result.Span, "cond branches")
+                End If
+            Next
+            Dim elseT = InferExpr(expr.ElseBody, scope)
+            If resultType Is Nothing Then Return elseT
+            Return JoinTypes(resultType, elseT, expr.ElseBody.Span, "cond branches")
+        End Function
+
+        Private Function InferLogical(expr As LogicalExprNode, scope As InferScope) As AxType
+            For Each operand In expr.Operands
+                Dim ot = InferExpr(operand, scope)
+                EnsureAssignable(AxType.BoolType, ot, operand.Span, "logical operand")
+            Next
+            Return AxType.BoolType
+        End Function
+
+        Private Function InferLet(expr As LetExprNode, scope As InferScope) As AxType
+            Dim child As New InferScope(scope)
+            For Each binding In expr.Bindings
+                If child.Vars.ContainsKey(binding.Name) Then
+                    Fail(binding.Span, DiagnosticCodes.IRUnsupported, "duplicate let binding '" & binding.Name & "'", "binding names must be unique (no shadowing)")
+                End If
+                Dim vt = InferExpr(binding.Value, child)
+                Dim varType As AxType = vt
+                If binding.TypeAnnotation IsNot Nothing Then
+                    Dim expected = ResolveType(binding.TypeAnnotation, binding.TypeAnnotation.Span, "let binding '" & binding.Name & "'")
+                    EnsureAssignable(expected, vt, binding.Value.Span, "let binding '" & binding.Name & "'")
+                    varType = expected
+                End If
+                If varType.IsVoid Then
+                    Fail(binding.Span, DiagnosticCodes.IRUnsupported, "let binding '" & binding.Name & "' must have a value type", "Unit/unreachable values cannot be bound to variables")
+                End If
+                child.Vars(binding.Name) = varType
+            Next
+            Return InferExprList(expr.Body, child)
+        End Function
+
+        Private Function InferLoop(expr As LoopExprNode, scope As InferScope) As AxType
+            Dim child As New InferScope(scope)
+            Dim loopTypes As New List(Of AxType)()
+            For Each binding In expr.Bindings
+                If child.Vars.ContainsKey(binding.Name) Then
+                    Fail(binding.Span, DiagnosticCodes.IRUnsupported, "duplicate loop binding '" & binding.Name & "'", "binding names must be unique (no shadowing)")
+                End If
+                Dim vt = InferExpr(binding.Value, child)
+                Dim varType As AxType = vt
+                If binding.TypeAnnotation IsNot Nothing Then
+                    Dim expected = ResolveType(binding.TypeAnnotation, binding.TypeAnnotation.Span, "loop binding '" & binding.Name & "'")
+                    EnsureAssignable(expected, vt, binding.Value.Span, "loop binding '" & binding.Name & "'")
+                    varType = expected
+                End If
+                If varType.IsVoid Then
+                    Fail(binding.Span, DiagnosticCodes.IRUnsupported, "loop binding '" & binding.Name & "' must have a value type", "Unit/unreachable values cannot be bound to variables")
+                End If
+                child.Vars(binding.Name) = varType
+                loopTypes.Add(varType)
+            Next
+            _inferLoopStack.Push(loopTypes)
+            Try
+                Return InferExprList(expr.Body, child)
+            Finally
+                _inferLoopStack.Pop()
+            End Try
+        End Function
+
+        Private Function InferRecur(expr As RecurExprNode, scope As InferScope) As AxType
+            If _inferLoopStack.Count = 0 Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "recur is only valid inside loop", Nothing)
+            End If
+            Dim types = _inferLoopStack.Peek()
+            If expr.Arguments.Count <> types.Count Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch,
+                     "recur expects " & types.Count & " argument(s), found " & expr.Arguments.Count,
+                     "the argument count must match the enclosing loop bindings")
+            End If
+            For i As Integer = 0 To expr.Arguments.Count - 1
+                Dim at = InferExpr(expr.Arguments(i), scope)
+                EnsureAssignable(types(i), at, expr.Arguments(i).Span, "recur argument " & (i + 1).ToString())
+            Next
+            Return AxType.BottomType
+        End Function
+
+        Private Function InferFor(expr As ForExprNode, scope As InferScope) As AxType
+            InferRangeCollection(expr.Collection, scope)
+            Dim binderName As String = Nothing
+            Dim vp = TryCast(expr.Pattern, VariablePatternNode)
+            If vp IsNot Nothing Then
+                binderName = vp.Name
+            ElseIf Not (TypeOf expr.Pattern Is WildcardPatternNode) Then
+                Fail(expr.Pattern.Span, DiagnosticCodes.IRUnsupported, "for binder must be a simple variable or _ in the LLVM backend", "destructuring patterns in for binders are not supported yet")
+            End If
+            Dim child As New InferScope(scope)
+            If binderName IsNot Nothing Then child.Vars(binderName) = AxType.IntegerType(IRType.I64)
+            InferExprList(expr.Body, child)
+            Return AxType.UnitType
+        End Function
+
+        Private Sub InferRangeCollection(collection As ExprNode, scope As InferScope)
+            Dim callExpr = TryCast(collection, CallExprNode)
+            If callExpr Is Nothing OrElse DirectCastName(callExpr.Callee) <> "range" Then
+                Fail(collection.Span, DiagnosticCodes.IRUnsupported, "for/for_collect currently support only (range ...) collections in the LLVM backend", "use (range n), (range a b), or (range a b step)")
+            End If
+            If callExpr.Arguments.Count < 1 OrElse callExpr.Arguments.Count > 3 Then
+                Fail(callExpr.Span, DiagnosticCodes.IRTypeMismatch, "range expects 1 to 3 arguments", Nothing)
+            End If
+            For Each arg In callExpr.Arguments
+                Dim at = InferExpr(arg, scope)
+                If Not at.IsInteger OrElse at.IRType.BitWidth <> 64 Then
+                    Fail(arg.Span, DiagnosticCodes.IRTypeMismatch, "range arguments must be 64-bit Int values in the LLVM backend, found " & at.Describe(), Nothing)
+                End If
+            Next
+            If callExpr.Arguments.Count = 3 Then
+                Dim stepLit = TryCast(callExpr.Arguments(2), IntegerLiteralExprNode)
+                If stepLit Is Nothing Then
+                    Fail(callExpr.Arguments(2).Span, DiagnosticCodes.IRUnsupported, "range step must be a compile-time integer literal in the LLVM backend", "use a literal such as 1 or -1 for the step")
+                End If
+                If stepLit.Value = BigInteger.Zero Then
+                    Fail(callExpr.Arguments(2).Span, DiagnosticCodes.IRTypeMismatch, "range step must not be zero", "use a non-zero literal for the step")
+                End If
+            End If
+        End Sub
+
+        Private Function JoinTypes(a As AxType, b As AxType, span As SourceSpan, context As String) As AxType
+            If a.IsBottom AndAlso b.IsBottom Then Return AxType.BottomType
+            If a.IsBottom Then Return b
+            If b.IsBottom Then Return a
+            If a.SameAs(b) Then Return a
+            Fail(span, DiagnosticCodes.IRTypeMismatch,
+                 "type mismatch in " & context & ": " & a.Describe() & " vs " & b.Describe(),
+                 "both branches must have the same type")
+            Return AxType.BottomType
+        End Function
+
+        Private Sub EnsureAssignable(expected As AxType, actual As AxType, span As SourceSpan, context As String)
+            If actual.IsBottom Then Return
+            If expected.SameAs(actual) Then Return
+            Fail(span, DiagnosticCodes.IRTypeMismatch,
+                 "type mismatch in " & context & ": expected " & expected.Describe() & ", found " & actual.Describe(),
+                 "AXIOM does not perform implicit numeric conversions; use toF64/toInt or matching literals")
+        End Sub
+
+        Private Sub Fail(span As SourceSpan, code As String, message As String, Optional hint As String = Nothing)
+            Throw New AxiomCompileException(code, span, message, hint)
+        End Sub
+
+    End Class
+
+End Namespace

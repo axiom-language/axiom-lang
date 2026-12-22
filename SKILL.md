@@ -552,13 +552,19 @@ Check each item; output code only when all pass:
 ## 12. Toolchain, Diagnostics, and Implementation Notes
 ### 12.1 Toolchain
 ```bash
-axc run main.axm            # compile and run
-axc build main.axm          # compile
-axc --fmt main.axm          # canonical formatting (parse → print → parse must be identical)
-axc --diags=json main.axm   # JSON diagnostics
-axc --safe main.axm         # extra checks: reject any expression that could trap
-axc --grammar               # export the JSON grammar
+axc run main.axm                 # parse → IR → LLVM x64 exe → execute (returns program exit code)
+axc build main.axm               # parse → IR → LLVM x64 exe (default: main.exe, IR: main.ll)
+axc --ir main.axm [--out x.ll]   # emit textual LLVM IR from the AST/IR objects
+axc --fmt main.axm               # canonical formatting (parse → print → parse must be identical)
+axc --diags=json main.axm        # JSON diagnostics
+axc --ast main.axm               # JSON AST + diagnostics
+axc --tokens main.axm            # JSON tokens + diagnostics
+axc --debug main.axm             # tokens + AST + diagnostics JSON
+axc --safe main.axm              # (M6 analysis not implemented yet; reports S0001)
+axc --grammar                    # export the JSON grammar and diagnostic catalog
+axc explain E1002                # explain a diagnostic code and repair plan
 ```
+**LLVM build/run conventions**: `build` and `run` accept `--out <exe>` and `--ir-out <file.ll>`; a `.ll` and `.obj` are created alongside the executable by default. Top-level `def`/expressions execute in source order in an LLVM `main`; a zero-argument `defn main` is called automatically and an `Int` return becomes the process exit code (e.g. `(defn main -> Int 42)` exits 42). The LLVM backend currently supports `Int` (native i64), `I*`/`U*` storage, `F32`/`F64`, `Bool`, `Str`, `Unit`, `defn`/`def`, `let`, `if`/`when`/`cond`, `and`/`or`, `loop`/`recur`, `while`, `for` over `(range ...)`, arithmetic/comparisons, `div`/`mod` (Euclidean), `min`/`max`/`abs`/`neg`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`/`assert!`; unsupported constructs produce structured `G0001`/`G0003` diagnostics. `data`/`match`, closures, collections (`Vec`/`Map`/`Set`/`Ref`/`at`/`set!`), exact `Rat`, `Int` bignums, `F64` printing, and `--safe` analysis are later stages.
 ### 12.2 Diagnostic Format
 ```json
 {"ok": false,
@@ -587,5 +593,6 @@ axc --grammar               # export the JSON grammar
 - Pattern guards use the reserved word `guard`: `((guard pattern expr) body...)`; `when` is only conditional execution.
 - `defn` may have zero parameters: `(defn main -> Unit ...)`. Function types allow zero parameters: `(-> R)`.
 - Numeric boundary semantics, equality/ordering, canonical output, and all trap conditions are exactly those in Sections 5.7, 6, and 7.
+- LLVM backend diagnostics: `G0001` unsupported construct/type, `G0002` undefined name, `G0003` backend type mismatch/operand mismatch, `G0004` internal IR-generation failure, `G0005` LLVM-C/clang compile-link failure. `axc explain <CODE>` prints repair guidance for each; `--ir`/`build`/`run` report these in the same JSON diagnostic envelope (`mode`, `output`, `ir` extra fields). The backend requires `LLVM-C.dll` and `clang.exe` in `C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc\bin` (or `LLVM_BIN_DIR`/`LLVM_HOME`/`llvmBinDir`), matching the process architecture.
 - When adding a new feature to the language, first return to the "Ten Hard Rules": any proposal that introduces precedence, implicit conversion, non-determinism, shadowing, or non-local control flow is rejected outright.
 ```

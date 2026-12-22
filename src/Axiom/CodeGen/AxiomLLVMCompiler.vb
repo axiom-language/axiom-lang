@@ -1,0 +1,153 @@
+Option Strict On
+Option Explicit On
+Option Infer On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.IO
+Imports System.Text
+Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM
+Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM.IR
+Imports Axiom.Syntax
+
+Namespace CodeGen
+
+    ''' <summary>
+    ''' AXIOM -&gt; LLVM IR object model -&gt; IR text -&gt; native x64 executable pipeline.
+    ''' Uses the LLVM wrapper in VisualStudio.NET5.vbproj (IRModule, IRFunction,
+    ''' IR instructions, LLVMCompiler and the LLVM-C.dll / clang toolchain).
+    ''' </summary>
+    Public NotInheritable Class AxiomLLVMCompiler
+
+        ''' <summary>Parse AXIOM source and lower the AST to the managed LLVM IR object model.</summary>
+        Public Shared Function EmitIR(source As String, fileName As String, Optional moduleName As String = "axiom_module") As AxiomIrResult
+            Dim parsed = AxiomParser.Parse(source, fileName)
+            If parsed.HasErrors Then
+                Return New AxiomIrResult(False, parsed.Program, parsed.Diagnostics, Nothing, Nothing)
+            End If
+
+            Dim bag As New DiagnosticBag(fileName)
+            Try
+                Dim generator As New LlvmIRGenerator(parsed.Program, bag, moduleName, fileName)
+                Dim irModule = generator.Generate()
+                Dim irText = irModule.ToString()
+                Return New AxiomIrResult(True, parsed.Program, Combine(parsed.Diagnostics, bag.Items), irModule, irText)
+            Catch ex As AxiomCompileException
+                bag.AddError(ex.Code, ex.Span, ex.Message, ex.Hint)
+                Return New AxiomIrResult(False, parsed.Program, Combine(parsed.Diagnostics, bag.Items), Nothing, Nothing)
+            Catch ex As Exception
+                bag.AddError(DiagnosticCodes.IRCompileFailure, DummySpan(), "LLVM IR generation failed: " & ex.Message,
+                             "this is an internal LLVM backend error; inspect --ast output and report the unsupported construct")
+                Return New AxiomIrResult(False, parsed.Program, Combine(parsed.Diagnostics, bag.Items), Nothing, Nothing)
+            End Try
+        End Function
+
+        ''' <summary>
+        ''' Parse AXIOM source, generate IR objects and textual IR, save the .ll file, then
+        ''' compile/link it to a native x86-64 executable through the LLVM toolchain.
+        ''' </summary>
+        ''' <param name="source">AXIOM source text.</param>
+        ''' <param name="fileName">Source file name/path used in diagnostics and source_filename.</param>
+        ''' <param name="outputFile">Destination executable path (.exe).</param>
+        ''' <param name="irFile">Optional destination .ll path; defaults to the output path with .ll extension.</param>
+        ''' <param name="llvmBinDir">Optional LLVM bin directory override (contains LLVM-C.dll and clang.exe).</param>
+        Public Shared Function CompileToExecutable(source As String, fileName As String, outputFile As String,
+                                                   Optional irFile As String = Nothing,
+                                                   Optional llvmBinDir As String = Nothing) As AxiomBuildResult
+            If String.IsNullOrWhiteSpace(outputFile) Then
+                outputFile = Path.ChangeExtension(Path.GetFullPath(fileName), ".exe")
+            Else
+                outputFile = Path.GetFullPath(outputFile)
+            End If
+            If String.IsNullOrWhiteSpace(irFile) Then
+                irFile = Path.ChangeExtension(outputFile, ".ll")
+            Else
+                irFile = Path.GetFullPath(irFile)
+            End If
+
+            Dim moduleName = Path.GetFileNameWithoutExtension(If(String.IsNullOrWhiteSpace(fileName), "axiom_program", fileName))
+            If String.IsNullOrWhiteSpace(moduleName) Then moduleName = "axiom_program"
+            Dim irResult = EmitIR(source, fileName, moduleName)
+            If Not irResult.Success Then
+                Return New AxiomBuildResult(irResult, False, outputFile, irFile, irResult.Diagnostics, -1, "IR generation failed")
+            End If
+
+            Try
+                EnsureParentDirectory(irFile)
+                irResult.IRModule.Save(irFile)
+            Catch ex As Exception
+                Dim diags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
+                                             "unable to write LLVM IR file '" & irFile & "': " & ex.Message,
+                                             "check the output path and write permissions")
+                Return New AxiomBuildResult(irResult, False, outputFile, irFile, diags, -1, ex.Message)
+            End Try
+
+            Try
+                EnsureParentDirectory(outputFile)
+                Dim options As New LLVMOptions With {
+                    .TargetTriple = "x86_64-pc-windows-msvc",
+                    .TimeoutMs = 120000
+                }
+                If Not String.IsNullOrWhiteSpace(llvmBinDir) Then
+                    options.LLVMBinDir = llvmBinDir
+                Else
+                    options.LLVMBinDir = LLVMConfig.ResolveBinDir()
+                End If
+
+                Dim tool = LLVMCompiler.CompileIR(irFile, outputFile, options, LLVMOutputKind.Executable)
+                If tool.Success Then
+                    Return New AxiomBuildResult(irResult, True, outputFile, irFile, irResult.Diagnostics, 0, String.Empty)
+                End If
+
+                Dim detail = If(String.IsNullOrWhiteSpace(tool.ErrorMessage), tool.StandardError, tool.ErrorMessage)
+                If String.IsNullOrWhiteSpace(detail) Then detail = tool.StandardOutput
+                If String.IsNullOrWhiteSpace(detail) Then detail = "LLVM compilation failed without diagnostics"
+                detail = detail.Trim()
+                Dim failedDiags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
+                                                   "LLVM compilation/link failed (exit " & tool.ExitCode & "): " & detail,
+                                                   "verify that LLVM-C.dll and clang.exe in " & LLVMConfig.ResolveBinDir() & " match the process architecture")
+                Return New AxiomBuildResult(irResult, False, outputFile, irFile, failedDiags, tool.ExitCode, detail)
+            Catch ex As Exception
+                Dim diags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
+                                             "LLVM compilation failed: " & ex.Message,
+                                             "set LLVM_BIN_DIR or llvmBinDir to a matching x64 LLVM installation")
+                Return New AxiomBuildResult(irResult, False, outputFile, irFile, diags, -1, ex.Message)
+            End Try
+        End Function
+
+        ''' <summary>Optional LLVM bin directory used by the default compiler pipeline.</summary>
+        Public Shared ReadOnly Property DefaultLlvmBinDir As String
+            Get
+                Return LLVMConfig.ResolveBinDir()
+            End Get
+        End Property
+
+        Private Shared Function Combine(parseDiagnostics As IEnumerable(Of AxiomDiagnostic), irDiagnostics As IEnumerable(Of AxiomDiagnostic)) As IReadOnlyList(Of AxiomDiagnostic)
+            Dim list As New List(Of AxiomDiagnostic)()
+            If parseDiagnostics IsNot Nothing Then list.AddRange(parseDiagnostics)
+            If irDiagnostics IsNot Nothing Then list.AddRange(irDiagnostics)
+            Return list
+        End Function
+
+        Private Shared Function AppendDiagnostic(source As IEnumerable(Of AxiomDiagnostic), fileName As String, code As String, message As String, hint As String) As IReadOnlyList(Of AxiomDiagnostic)
+            Dim list As New List(Of AxiomDiagnostic)()
+            If source IsNot Nothing Then list.AddRange(source)
+            list.Add(New AxiomDiagnostic(fileName, code, "error", DummySpan(), message, hint))
+            Return list
+        End Function
+
+        Private Shared Function DummySpan() As SourceSpan
+            Dim pos As New SourcePosition(1, 1, 0)
+            Return New SourceSpan(pos, pos)
+        End Function
+
+        Private Shared Sub EnsureParentDirectory(filePath As String)
+            Dim dir = Path.GetDirectoryName(Path.GetFullPath(filePath))
+            If Not String.IsNullOrEmpty(dir) AndAlso Not Directory.Exists(dir) Then
+                Directory.CreateDirectory(dir)
+            End If
+        End Sub
+
+    End Class
+
+End Namespace

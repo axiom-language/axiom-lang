@@ -5,10 +5,12 @@ Option Infer On
 Imports System
 Imports System.Collections.Generic
 Imports System.ComponentModel
+Imports System.Diagnostics
 Imports System.Globalization
 Imports System.IO
 Imports System.Text
 Imports Axiom.Syntax
+Imports Axiom.CodeGen
 Imports Microsoft.VisualBasic
 Imports Microsoft.VisualBasic.CommandLine
 Imports Microsoft.VisualBasic.CommandLine.InteropService.SharedORM
@@ -279,23 +281,81 @@ Public Module CLI
         Return 1
     End Function
 
-    ''' <summary>Parse a file and report build status (backend compilation is not implemented yet).</summary>
+    ''' <summary>Parse an AXIOM file and emit textual LLVM IR (or write it with --out).</summary>
     ''' <param name="args">Framework command line container.</param>
-    ''' <returns>0 when parsing succeeds; 1 on parse errors.</returns>
+    ''' <returns>0 on success; 1 when lexing/parsing/IR generation fails.</returns>
+    <ExportAPI("--ir")>
+    <Description("Parse AXIOM, lower the AST to LLVM IR objects, and output textual LLVM IR.")>
+    <Usage("axc --ir &lt;file.axm&gt; [--out &lt;file.ll&gt;] [--diags=json]")>
+    Public Function IrCommand(args As CommandLine) As Integer
+        Dim cliArgs = CliArgumentParser.Parse(args, "json", allowLeadingFormat:=True)
+        Dim file = cliArgs.FirstFile()
+        If String.IsNullOrWhiteSpace(file) Then
+            Return EmitCliError(cliArgs.OutputFormat, "<command-line>", "C0001", "missing input file", "usage: axc --ir <file.axm> [--out <file.ll>]")
+        End If
+
+        Dim source As String = Nothing
+        Dim readError As String = Nothing
+        If Not TryReadSource(file, source, readError) Then
+            Return EmitCliError(cliArgs.OutputFormat, file, "A0001", "unable to read input file: " & readError, "check that the path exists and is readable")
+        End If
+
+        Dim moduleName = Path.GetFileNameWithoutExtension(file)
+        If String.IsNullOrWhiteSpace(moduleName) Then moduleName = "axiom_module"
+        Dim irResult = AxiomLLVMCompiler.EmitIR(source, file, moduleName)
+        If Not irResult.Success Then
+            If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
+                Console.WriteLine(JsonDebug.Envelope(False, file, irResult.Diagnostics))
+            Else
+                For Each d In irResult.Diagnostics
+                    Console.Error.WriteLine(d.ToString())
+                Next
+            End If
+            Return 1
+        End If
+
+        Dim outPath = cliArgs.GetOption("out")
+        If Not String.IsNullOrWhiteSpace(outPath) Then
+            Try
+                Dim dir = Path.GetDirectoryName(Path.GetFullPath(outPath))
+                If Not String.IsNullOrEmpty(dir) AndAlso Not Directory.Exists(dir) Then Directory.CreateDirectory(dir)
+                System.IO.File.WriteAllText(outPath, irResult.IRText, New UTF8Encoding(False))
+            Catch ex As Exception
+                Return EmitCliError(cliArgs.OutputFormat, outPath, "A0002", "unable to write IR file: " & ex.Message, "check the output path and permissions")
+            End Try
+        Else
+            Console.Write(irResult.IRText)
+        End If
+        Return 0
+    End Function
+
+    ''' <summary>Alias for --ir.</summary>
+    ''' <param name="args">Framework command line container.</param>
+    ''' <returns>Exit code.</returns>
+    <ExportAPI("--emit-ir")>
+    <Description("Alias of --ir.")>
+    <Usage("axc --emit-ir &lt;file.axm&gt; [--out &lt;file.ll&gt;]")>
+    Public Function EmitIrCommand(args As CommandLine) As Integer
+        Return IrCommand(args)
+    End Function
+
+    ''' <summary>Parse and compile an AXIOM source file to a native x64 executable with LLVM.</summary>
+    ''' <param name="args">Framework command line container.</param>
+    ''' <returns>0 when compilation succeeds; 1 on lexer/parser/IR/LLVM errors.</returns>
     <ExportAPI("build")>
-    <Description("Parse an AXIOM source file and report build diagnostics (code generation is a later milestone).")>
-    <Usage("axc build &lt;file.axm&gt; [--diags=json]")>
+    <Description("Parse AXIOM, lower to LLVM IR, emit .ll and compile/link to a native x86-64 executable using LLVM.")>
+    <Usage("axc build &lt;file.axm&gt; [--out &lt;program.exe&gt;] [--ir-out &lt;file.ll&gt;] [--diags=json]")>
     Public Function BuildCommand(args As CommandLine) As Integer
         Dim cliArgs = CliArgumentParser.Parse(args, "text", allowLeadingFormat:=True)
         Return RunBuildOrRunCommand(cliArgs, "build")
     End Function
 
-    ''' <summary>Parse and run an AXIOM file (evaluation is not implemented yet).</summary>
+    ''' <summary>Compile an AXIOM file with LLVM and run the resulting native executable.</summary>
     ''' <param name="args">Framework command line container.</param>
-    ''' <returns>1 on parse errors; 2 when parsing succeeds but execution is unavailable.</returns>
+    ''' <returns>Exit code of the compiled program; 1 on compile/start failure.</returns>
     <ExportAPI("run")>
-    <Description("Parse and run an AXIOM source file (interpreter/evaluator M3 is not implemented in this build).")>
-    <Usage("axc run &lt;file.axm&gt; [--diags=json]")>
+    <Description("Compile AXIOM to a native x86-64 executable with LLVM, then execute it and return its exit code.")>
+    <Usage("axc run &lt;file.axm&gt; [--out &lt;program.exe&gt;] [--ir-out &lt;file.ll&gt;] [--diags=json]")>
     Public Function RunCommand(args As CommandLine) As Integer
         Dim cliArgs = CliArgumentParser.Parse(args, "text", allowLeadingFormat:=True)
         Return RunBuildOrRunCommand(cliArgs, "run")
@@ -308,7 +368,7 @@ Public Module CLI
     <Description("Print the axc version and current compiler stage.")>
     <Usage("axc --version")>
     Public Function VersionCommand(args As CommandLine) As Integer
-        Console.WriteLine("axc 0.1.0 (AXIOM M1 parser: lexer + S-expression reader + AST, structured diagnostics)")
+        Console.WriteLine("axc 0.2.0 (AXIOM parser + LLVM x64 backend: LLVM-C.dll/clang)")
         Return 0
     End Function
 
@@ -417,52 +477,87 @@ Public Module CLI
             Return EmitCliError(cliArgs.OutputFormat, file, "A0001", "unable to read input file: " & readError, "check that the path exists and is readable")
         End If
 
-        Dim parsed = AxiomParser.Parse(source, file)
-        If parsed.HasErrors Then
-            If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
-                Console.WriteLine(parsed.ToJson())
+        Dim outPath = cliArgs.GetOption("out")
+        Dim fullSource = System.IO.Path.GetFullPath(file)
+        If String.IsNullOrWhiteSpace(outPath) Then
+            If String.Equals(mode, "build", StringComparison.OrdinalIgnoreCase) Then
+                outPath = System.IO.Path.ChangeExtension(fullSource, ".exe")
             Else
-                For Each d In parsed.Diagnostics
-                    Console.Error.WriteLine(d.ToString())
-                Next
+                Dim runDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "axc-run")
+                outPath = System.IO.Path.Combine(runDir, System.IO.Path.GetFileNameWithoutExtension(fullSource) & ".exe")
             End If
+        End If
+        Dim irOut = cliArgs.GetOption("irout")
+
+        Dim buildResult = AxiomLLVMCompiler.CompileToExecutable(source, file, outPath, irOut)
+        If Not buildResult.Success Then
+            WriteBuildFailure(cliArgs.OutputFormat, file, buildResult, mode)
             Return 1
         End If
 
         If String.Equals(mode, "build", StringComparison.OrdinalIgnoreCase) Then
             If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
-                Console.WriteLine(JsonDebug.Envelope(True, file, parsed.Diagnostics,
+                Console.WriteLine(JsonDebug.Envelope(True, file, buildResult.Diagnostics,
                     New KeyValuePair(Of String, Object)() {
                         New KeyValuePair(Of String, Object)("mode", "build"),
-                        New KeyValuePair(Of String, Object)("forms", parsed.Program.Forms.Count),
-                        New KeyValuePair(Of String, Object)("tokens", parsed.Tokens.Count)
+                        New KeyValuePair(Of String, Object)("output", buildResult.OutputFile),
+                        New KeyValuePair(Of String, Object)("ir", buildResult.IrFile)
                     }))
             Else
-                Console.WriteLine("build ok: " & file & " (" & parsed.Program.Forms.Count & " forms, " & parsed.Tokens.Count & " tokens)")
+                Console.WriteLine("build ok: " & file & " -> " & buildResult.OutputFile & " (IR: " & buildResult.IrFile & ")")
             End If
             Return 0
         End If
 
-        Dim runDiag As New AxiomDiagnostic(file, "R0001", "error",
-                                           New SourceSpan(New SourcePosition(1, 1, 0), New SourcePosition(1, 1, 0)),
-                                           "axc run: parsing succeeded, but evaluation is not implemented in this build (M3 pending)",
-                                           "use --diags=json or --ast to inspect the parsed program; execution is a later milestone")
-        Dim diags As New List(Of AxiomDiagnostic)()
-        diags.AddRange(parsed.Diagnostics)
-        diags.Add(runDiag)
-        If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
-            Console.WriteLine(JsonDebug.Envelope(False, file, diags,
+        Try
+            Dim psi As New ProcessStartInfo With {
+                .FileName = buildResult.OutputFile,
+                .UseShellExecute = False
+            }
+            Using proc As Process = Process.Start(psi)
+                If proc Is Nothing Then
+                    Throw New InvalidOperationException("Process.Start returned no process")
+                End If
+                proc.WaitForExit()
+                Return proc.ExitCode
+            End Using
+        Catch ex As Exception
+            Dim pos As New SourcePosition(1, 1, 0)
+            Dim diag As New AxiomDiagnostic(file, "R0001", "error", New SourceSpan(pos, pos),
+                                            "failed to start compiled program '" & buildResult.OutputFile & "': " & ex.Message,
+                                            "check that the output executable exists and is runnable")
+            Dim diags As New List(Of AxiomDiagnostic)()
+            diags.Add(diag)
+            If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
+                Console.WriteLine(JsonDebug.Envelope(False, file, diags,
+                    New KeyValuePair(Of String, Object)() {
+                        New KeyValuePair(Of String, Object)("mode", "run"),
+                        New KeyValuePair(Of String, Object)("output", buildResult.OutputFile),
+                        New KeyValuePair(Of String, Object)("ir", buildResult.IrFile)
+                    }))
+            Else
+                For Each d In diags
+                    Console.Error.WriteLine(d.ToString())
+                Next
+            End If
+            Return 1
+        End Try
+    End Function
+
+    Private Sub WriteBuildFailure(format As String, file As String, buildResult As AxiomBuildResult, mode As String)
+        If String.Equals(format, "json", StringComparison.OrdinalIgnoreCase) Then
+            Console.WriteLine(JsonDebug.Envelope(False, file, buildResult.Diagnostics,
                 New KeyValuePair(Of String, Object)() {
-                    New KeyValuePair(Of String, Object)("mode", "run"),
-                    New KeyValuePair(Of String, Object)("implemented", False)
+                    New KeyValuePair(Of String, Object)("mode", mode),
+                    New KeyValuePair(Of String, Object)("output", If(buildResult.OutputFile, "")),
+                    New KeyValuePair(Of String, Object)("ir", If(buildResult.IrFile, ""))
                 }))
         Else
-            For Each d In diags
+            For Each d In buildResult.Diagnostics
                 Console.Error.WriteLine(d.ToString())
             Next
         End If
-        Return 2
-    End Function
+    End Sub
 
     Private Function EmitCliError(format As String, file As String, code As String, message As String, hint As String) As Integer
         Dim bag As New DiagnosticBag(file)

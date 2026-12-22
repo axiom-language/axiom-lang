@@ -261,6 +261,13 @@ Namespace Syntax
         Public Const InvalidType As String = "P0106"
         Public Const InvalidExpression As String = "P0107"
         Public Const InvalidDefinition As String = "P0108"
+
+        ' LLVM IR backend diagnostics
+        Public Const IRUnsupported As String = "G0001"
+        Public Const IRUndefinedName As String = "G0002"
+        Public Const IRTypeMismatch As String = "G0003"
+        Public Const IRCompileFailure As String = "G0004"
+        Public Const LLVMCompileFailure As String = "G0005"
     End Module
 
 End Namespace

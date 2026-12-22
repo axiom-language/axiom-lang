@@ -87,6 +87,11 @@ Public Module CliArgumentParser
                             result.Options("out") = tokens(i + 1)
                             i += 1
                         End If
+                    Case "--ir-out", "/ir-out", "--ll", "/ll", "--ll-out", "/ll-out"
+                        If i + 1 < tokens.Length Then
+                            result.Options("irout") = tokens(i + 1)
+                            i += 1
+                        End If
                     Case "--code", "/code", "--explain-code"
                         If i + 1 < tokens.Length Then
                             result.Options("code") = tokens(i + 1)

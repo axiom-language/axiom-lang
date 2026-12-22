@@ -642,10 +642,24 @@ Companion commands:
 - `axc explain E1002`: prints the full explanation of that error code along with a repair plan.
 - `axc --grammar`: exports the complete grammar as JSON (so an agent can "consult the manual" at any time).
 - `axc --fmt`: canonical formatting output (parse → print → parse again; the result must be identical).
+- `axc --ir main.axm [--out main.ll]` (alias `--emit-ir`): lowers the AST to LLVM IR objects and emits textual LLVM IR.
+- `axc build main.axm [--out program.exe] [--ir-out main.ll]`: generates IR, verifies it with LLVM, and compiles/links a native x86-64 executable through `LLVM-C.dll` + `clang`.
+- `axc run main.axm [--out program.exe] [--ir-out main.ll]`: compiles as in `build`, executes the native program, and returns its exit code. Top-level expressions execute in source order; a zero-argument `defn main` is called automatically, and an `Int` return from `main` becomes the process exit code.
 ### 9.2 `--safe` Mode
 An optional **trap-elimination** analysis: rejects any expression that could possibly trap (non-constant-index `at`, `div` that could divide by zero, non-exhaustive matches, and the per-function boundary traps in Section 7). Programs that pass `--safe` are **partiality-free**. This provides a nice gradient:
 - Default: traps are allowed, but behavior is fully deterministic.
 - `--safe`: compile-time proof of no traps.
+### 9.3 LLVM Backend (Implemented Subset)
+The current `Axiom.LLVM` backend (in `Axiom.vbproj`, through `VisualStudio.NET5.vbproj`'s LLVM wrapper) parses AXIOM, infers backend types, lowers the AST to `IRModule`/`IRFunction`/`IRInstruction` objects, renders IR text, verifies it via `LLVM-C.dll`, and links an x64 executable with the LLVM toolchain in `C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc\bin` (override with `LLVM_BIN_DIR`/`LLVM_HOME` or `llvmBinDir`).
+Supported today:
+- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Str`, `Unit`.
+- Forms: top-level `defn`, `def`, `use`, `module` (flattened; `use` is ignored), `let`, `if`, `when`, `cond`, `and`/`or` (short-circuit), `loop`/`recur`, `while`, `for` over `(range ...)` (step must be a non-zero integer literal), top-level expressions, and zero-argument `main` entry convention.
+- Expressions/builtins: literals, local/global/function references, direct calls, `+ - *` (same numeric type), `/` (F32/F64 only), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons on Int/F64/Bool, `not`/`xor`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`, `assert!`.
+- Runtime helpers use only non-varargs C runtime `putchar`/`getchar` and `abort`; no external AXIOM runtime library is required.
+Limitations (reported as structured `G0001`/`G0003` diagnostics):
+- `Int` is not yet arbitrary precision (64-bit native); `Rat`, `F64` printing, `pow`, `sqrt`/transcendentals, and fixed-width overflow traps are not implemented.
+- `data`/constructors/`match`, closures/`fn` expressions, `Vec`/`Map`/`Set`/`Ref`/collections, `at`/`set!`, `for_collect`, and most collection/string standard-library functions are not yet lowered; `data` declarations are explicitly rejected with `G0001`.
+- Full HM type inference, name/shadowing checks, exhaustiveness checks, and `--safe` trap elimination remain roadmap work; the backend performs its own expression-level type checking.
 ---
 ## 10. Compiler Implementation Roadmap
 | Stage | Content | Deliverable |

@@ -1,0 +1,2 @@
+; Valid LLVM entry-point fixture: AXIOM main returning Int becomes the process exit code.
+(defn main -> Int 42)

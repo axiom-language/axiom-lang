@@ -1,0 +1,48 @@
+; Valid LLVM backend fixture: deterministic stdout covering recursion, loop/recur,
+; division semantics, closures-free functions, cond/if, for over range and printing.
+(use io [println])
+(use coll [range])
+
+(def limit Int 10)
+
+(defn sum_to (n Int) -> Int
+  (loop ((i 0) (acc 0))
+    (if (= i n) acc (recur (+ i 1) (+ acc i)))))
+
+(defn fib (n Int) -> Int
+  (if (<= n 1) n (+ (fib (- n 1)) (fib (- n 2)))))
+
+(defn ediv (a Int) (b Int) -> Int (div a b))
+(defn emod (a Int) (b Int) -> Int (mod a b))
+
+(defn scaled (x F64) -> Int
+  (toInt (* x 2.5)))
+
+(defn classify (x Int) -> Str
+  (cond
+    ((< x 0) "neg")
+    ((= x 0) "zero")
+    (else "pos")))
+
+(println (sum_to 10))
+(println (fib 10))
+(println (ediv -7 2))
+(println (emod -7 2))
+(println (ediv 7 -2))
+(println (emod 7 -2))
+(println (scaled 1.5))
+(println (min 3 8))
+(println (max 3 8))
+(println (abs -9))
+(println (neg 9))
+(println (and true (not false)))
+(println (or false (= 1 2)))
+(println (classify -5))
+(println (classify 0))
+(println (classify 5))
+(println limit)
+(when (= limit 10) (println "when_ok"))
+(for (i (range 0 3)) (println i))
+(for (i (range 3 0 -1)) (println i))
+(println (even? 4))
+(println (odd? 4))
