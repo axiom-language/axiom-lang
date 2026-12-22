@@ -6,6 +6,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>axc</AssemblyName>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <Platforms>AnyCPU;x64</Platforms>
   </PropertyGroup>
 
   <ItemGroup>
