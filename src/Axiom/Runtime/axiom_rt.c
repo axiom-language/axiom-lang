@@ -1823,3 +1823,27 @@ AXM_EXPORT int32_t axm_cmp_res(void* a, void* b, void* okcmp, void* errcmp) {
     if (ra->tag != rb->tag) return ra->tag < rb->tag ? 0 : 2;
     return (int32_t)call2(ra->tag == 0 ? okcmp : errcmp, ra->val, rb->val);
 }
+
+AXM_EXPORT void axm_assert(int64_t cond, const char* msg) {
+    if (!cond) axm_trap(msg ? msg : "assertion failed");
+}
+
+AXM_EXPORT void axm_assert_close(double a, double b, double eps) {
+    if (isnan(eps) || isinf(eps) || eps < 0.0 || isnan(a) || isnan(b)) axm_trap("assert_close!: invalid arguments");
+    double d = a - b;
+    if (d < 0) d = -d;
+    if (!(d <= eps)) axm_trap("assert_close!: |a-b| > eps");
+}
+
+AXM_EXPORT void* axm_str_chars(const char* s) {
+    if (!s) s = "";
+    int64_t len = (int64_t)strlen(s);
+    AxVec* v = (AxVec*)axm_vec_new(0);
+    int64_t pos = 0;
+    while (pos < len) {
+        int32_t cp;
+        utf8_decode(s, len, &pos, &cp);
+        axm_vec_push(v, (int64_t)(uint32_t)cp);
+    }
+    return v;
+}
