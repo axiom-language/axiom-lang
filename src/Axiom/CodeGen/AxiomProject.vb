@@ -33,10 +33,17 @@ Namespace CodeGen
         Public Property Sources As New List(Of String)()
         Public Property Excludes As New List(Of String)()
         Public Property Exports As New List(Of String)()
+        Public Property References As New List(Of String)()
+
+        Public ReadOnly Property IsStaticLibrary As Boolean
+            Get
+                Return String.Equals(OutputType, "staticlibrary", StringComparison.OrdinalIgnoreCase)
+            End Get
+        End Property
 
         Public ReadOnly Property IsLibrary As Boolean
             Get
-                Return String.Equals(OutputType, "library", StringComparison.OrdinalIgnoreCase)
+                Return String.Equals(OutputType, "library", StringComparison.OrdinalIgnoreCase) OrElse IsStaticLibrary
             End Get
         End Property
 
@@ -164,6 +171,21 @@ Namespace CodeGen
                 metadata = metaEl
             End If
 
+            Dim rawOutputType = If(ReadString(root, Nothing, "outputType", Nothing), "library")
+            Dim normalizedOutputType = rawOutputType.Trim().ToLowerInvariant()
+            Dim canonicalOutputType As String
+            Select Case normalizedOutputType
+                Case "library", "dll"
+                    canonicalOutputType = "library"
+                Case "staticlibrary", "static_library", "static-library"
+                    canonicalOutputType = "staticlibrary"
+                Case Else
+                    ProjectError(DiagnosticCodes.ProjectMetadataInvalid,
+                                 "outputType '" & rawOutputType & "' is not supported",
+                                 "supported outputType values: ""library"" (DLL + static .lib + VB interop) or ""staticLibrary"" (AXIOM static .lib only)")
+                    canonicalOutputType = "library"
+            End Select
+
             Dim project As New AxiomProject With {
                 .ProjectFile = fullPath,
                 .ProjectDirectory = projectDir,
@@ -171,10 +193,10 @@ Namespace CodeGen
                 .Version = If(ReadString(root, metadata, "version", Nothing), "1.0.0"),
                 .Description = If(ReadString(root, metadata, "description", Nothing), String.Empty),
                 .Author = If(ReadString(root, metadata, "author", Nothing), String.Empty),
-                .OutputType = If(ReadString(root, Nothing, "outputType", Nothing), "library"),
+                .OutputType = canonicalOutputType,
                 .OutputName = ReadString(root, Nothing, "outputName", Nothing),
                 .OutputDirectory = If(ReadString(root, Nothing, "outputDirectory", Nothing), "bin"),
-                .GenerateInterop = ReadBool(root, Nothing, "generateInterop", True),
+                .GenerateInterop = ReadBool(root, Nothing, "generateInterop", canonicalOutputType = "library"),
                 .TargetTriple = If(ReadString(root, Nothing, "targetTriple", Nothing), "x86_64-pc-windows-msvc"),
                 .LlvmBinDir = ReadString(root, Nothing, "llvmBinDir", Nothing)
             }
@@ -183,16 +205,11 @@ Namespace CodeGen
                 ProjectError(DiagnosticCodes.ProjectMetadataInvalid, "project 'name' cannot be empty", "provide a non-empty name or omit it to use the .axproj file name")
             End If
             If String.IsNullOrWhiteSpace(project.OutputName) Then project.OutputName = project.Name
-
-            Dim normalizedOutputType = project.OutputType.Trim().ToLowerInvariant()
-            Select Case normalizedOutputType
-                Case "library", "staticlibrary", "static_library", "static-library", "dll"
-                    project.OutputType = "library"
-                Case Else
-                    ProjectError(DiagnosticCodes.ProjectMetadataInvalid,
-                                 "outputType '" & project.OutputType & "' is not supported",
-                                 "currently only library output is supported (it emits a native DLL for VB.NET interop + a static .lib archive)")
-            End Select
+            If project.IsStaticLibrary AndAlso project.GenerateInterop Then
+                ProjectError(DiagnosticCodes.ProjectMetadataInvalid,
+                             "generateInterop is not supported for outputType ""staticLibrary""",
+                             "static AXIOM libraries are linked directly by other AXIOM projects and do not emit a VB.NET interop module")
+            End If
 
             If String.IsNullOrWhiteSpace(project.OutputDirectory) Then project.OutputDirectory = "bin"
             ValidateOutputName(project.OutputName)
@@ -255,6 +272,16 @@ Namespace CodeGen
                 For Each item In values
                     Dim name = If(item, String.Empty).Trim()
                     If name.Length > 0 AndAlso name <> "*" Then project.Exports.Add(name)
+                Next
+            End If
+
+            ' References to other AXIOM static library projects.
+            Dim refsEl As JsonElement
+            If TryGetProp(root, "references", refsEl) Then
+                Dim refValues = ReadStringOrArray(refsEl, "references")
+                For Each item In refValues
+                    Dim v = If(item, String.Empty).Trim()
+                    If v.Length > 0 Then project.References.Add(v)
                 Next
             End If
 
