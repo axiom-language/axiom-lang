@@ -609,6 +609,12 @@ Namespace CodeGen
             Dim logical = TryCast(expr, LogicalExprNode)
             If logical IsNot Nothing Then Return EmitLogical(ctx, logical)
 
+            Dim atExpr = TryCast(expr, AtExprNode)
+            If atExpr IsNot Nothing Then Return EmitAt(ctx, atExpr)
+
+            Dim setExpr = TryCast(expr, SetExprNode)
+            If setExpr IsNot Nothing Then Return EmitSet(ctx, setExpr)
+
             Fail(expr.Span, DiagnosticCodes.IRUnsupported, "expression '" & expr.GetType().Name & "' is not supported by the LLVM backend", Nothing)
             Return Nothing
         End Function
@@ -1138,6 +1144,26 @@ Namespace CodeGen
                 Return Nothing
             End If
             If resultSlot IsNot Nothing Then Return EmitLoad(ctx, resultSlot, resType.IRType)
+            Return Nothing
+        End Function
+
+        Private Function EmitAt(ctx As FunctionContext, expr As AtExprNode) As IRValue
+            Dim arrValue = EmitExpr(ctx, expr.Arguments(0))
+            Dim indexValue = EmitExpr(ctx, expr.Arguments(1))
+            Dim resultType = TypeOfExpr(expr)
+            Dim elementPointer = EmitGep(ctx, resultType.IRType, arrValue, indexValue)
+            Return EmitLoad(ctx, elementPointer, resultType.IRType)
+        End Function
+
+        Private Function EmitSet(ctx As FunctionContext, expr As SetExprNode) As IRValue
+            Dim place = DirectCast(expr.Target, AtPlaceNode)
+            Dim arrValue = EmitExpr(ctx, place.Arguments(0))
+            Dim indexValue = EmitExpr(ctx, place.Arguments(1))
+            Dim arrType = TypeOfExpr(place.Arguments(0))
+            Dim elemType = arrType.ElementType
+            Dim elementPointer = EmitGep(ctx, elemType.IRType, arrValue, indexValue)
+            Dim value = EmitExpr(ctx, expr.Value)
+            EmitStore(ctx, elementPointer, elemType.IRType, value)
             Return Nothing
         End Function
 

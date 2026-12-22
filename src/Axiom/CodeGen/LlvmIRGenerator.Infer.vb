@@ -212,6 +212,11 @@ Namespace CodeGen
         Private Sub BuildExportedFunctions()
             Dim list As New List(Of AxiomApiFunction)()
             For Each sig In _exports
+                If sig.ReturnType.IsArray Then
+                    Fail(sig.Declaration.Span, DiagnosticCodes.IRUnsupported,
+                         "exported API function '" & sig.Name & "' cannot return an Arr/Vec value directly",
+                         "write into a caller-provided (Arr F64) output parameter instead and return Unit or Int")
+                End If
                 Dim pars As New List(Of AxiomApiParameter)()
                 For i As Integer = 0 To sig.ParameterTypes.Count - 1
                     Dim pName = If(i < sig.Declaration.Parameters.Count, sig.Declaration.Parameters(i).Name, "arg" & i.ToString())
@@ -229,6 +234,12 @@ Namespace CodeGen
                     Return AxiomApiType.Boolean
                 Case AxKind.Str
                     Return AxiomApiType.Utf8String
+                Case AxKind.Array
+                    If t.ElementType IsNot Nothing AndAlso t.ElementType.IsFloat AndAlso t.ElementType.IRType.Kind = IRTypeKind.Float64 Then
+                        Return AxiomApiType.F64Array
+                    End If
+                    Fail(If(_forms.Count > 0, _forms(0).Span, DummySpan()), DiagnosticCodes.IRUnsupported,
+                         "interop arrays currently support only (Arr F64)", "use (Arr F64) for native array parameters")
                 Case AxKind.IntValue
                     Select Case t.IRType.BitWidth
                         Case 64 : Return AxiomApiType.Int64
@@ -293,8 +304,20 @@ Namespace CodeGen
                 End Select
             End If
 
+            Dim app = TryCast(node, TypeApplicationNode)
+            If app IsNot Nothing AndAlso (app.Name = "Arr" OrElse app.Name = "Vec") Then
+                If app.Arguments.Count <> 1 Then
+                    Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one element type argument", "example: (Arr F64)")
+                End If
+                Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of " & app.Name & " for " & context)
+                If elem.IsArray OrElse elem.IsVoid Then
+                    Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " element type must be a scalar value type", "supported element types: Int/fixed integers, F32, F64, Bool, Str")
+                End If
+                Return AxType.ArrayOf(elem)
+            End If
+
             Fail(span, DiagnosticCodes.IRUnsupported, "this type form is not supported by the LLVM backend for " & context,
-                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit")
+                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit, (Arr T), (Vec T)")
             Return AxType.BottomType
         End Function
 
@@ -397,9 +420,9 @@ Namespace CodeGen
             ElseIf TypeOf expr Is LogicalExprNode Then
                 result = InferLogical(DirectCast(expr, LogicalExprNode), scope)
             ElseIf TypeOf expr Is AtExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at/collections are not supported by the LLVM backend yet", "the current backend has no Vec/Arr/Map/Set runtime")
+                result = InferAt(DirectCast(expr, AtExprNode), scope)
             ElseIf TypeOf expr Is SetExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! and mutable containers are not supported by the LLVM backend yet", "use loop/recur bindings to carry updated state")
+                result = InferSet(DirectCast(expr, SetExprNode), scope)
             ElseIf TypeOf expr Is VecLiteralExprNode OrElse TypeOf expr Is MapLiteralExprNode OrElse TypeOf expr Is SetLiteralExprNode Then
                 Fail(expr.Span, DiagnosticCodes.IRUnsupported, "collection literals are not supported by the LLVM backend yet", "the current backend has no Vec/Map/Set runtime")
             Else
@@ -724,6 +747,44 @@ Namespace CodeGen
             Next
             Return AxType.BoolType
         End Function
+
+        Private Function InferAt(expr As AtExprNode, scope As InferScope) As AxType
+            If expr.Arguments.Count <> 2 Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at on Arr/Vec currently requires exactly (at array index)",
+                     "only one-dimensional (Arr F64) / (Vec F64) indexing is supported by the LLVM backend")
+            End If
+            Dim arrType = InferExpr(expr.Arguments(0), scope)
+            If Not arrType.IsArray Then
+                Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "at currently supports only Arr/Vec arrays, found " & arrType.Describe(),
+                     "pass a caller-provided (Arr F64) parameter and index it with (at arr index)")
+            End If
+            Dim idxType = InferExpr(expr.Arguments(1), scope)
+            RequireArrayIndex(idxType, expr.Arguments(1).Span, "at index")
+            Return arrType.ElementType
+        End Function
+
+        Private Function InferSet(expr As SetExprNode, scope As InferScope) As AxType
+            Dim place = TryCast(expr.Target, AtPlaceNode)
+            If place Is Nothing OrElse place.Arguments.Count <> 2 Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! currently supports only (set! (at array index) value)",
+                     "the LLVM backend supports mutation only on caller-provided Arr/Vec elements")
+            End If
+            Dim arrType = InferExpr(place.Arguments(0), scope)
+            If Not arrType.IsArray Then
+                Fail(place.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "set! currently supports only Arr/Vec arrays, found " & arrType.Describe(), Nothing)
+            End If
+            Dim idxType = InferExpr(place.Arguments(1), scope)
+            RequireArrayIndex(idxType, place.Arguments(1).Span, "set! index")
+            Dim valType = InferExpr(expr.Value, scope)
+            EnsureAssignable(arrType.ElementType, valType, expr.Value.Span, "array element assignment")
+            Return AxType.UnitType
+        End Function
+
+        Private Sub RequireArrayIndex(t As AxType, span As SourceSpan, what As String)
+            If Not t.IsInteger OrElse t.IRType.BitWidth <> 64 Then
+                Fail(span, DiagnosticCodes.IRTypeMismatch, what & " must be an Int (64-bit) value, found " & t.Describe(), "use an Int index expression")
+            End If
+        End Sub
 
         Private Function InferLet(expr As LetExprNode, scope As InferScope) As AxType
             Dim child As New InferScope(scope)
