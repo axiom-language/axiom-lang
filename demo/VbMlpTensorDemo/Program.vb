@@ -110,9 +110,6 @@ Module Program
         Dim confusion(2, 2) As Integer
         For i As Integer = 0 To 29
             Dim tl = CInt(testLabels(i))
-        Check("setosa test predictions correct >= 9", confusion(0, 0) >= 9)
-        Check("versicolor test predictions correct >= 8", confusion(1, 1) >= 8)
-        Check("virginica test predictions correct >= 9", confusion(2, 2) >= 9)
             Dim pl = CInt(testPreds(i))
             If pl < 0 OrElse pl > 2 OrElse Math.Abs(testPreds(i) - pl) > 0.0 Then
                 predOk = False
@@ -129,6 +126,9 @@ Module Program
             confusion(0, 0), confusion(0, 1), confusion(0, 2),
             confusion(1, 0), confusion(1, 1), confusion(1, 2),
             confusion(2, 0), confusion(2, 1), confusion(2, 2)))
+        Check("setosa test predictions correct >= 9", confusion(0, 0) >= 9)
+        Check("versicolor test predictions correct >= 8", confusion(1, 1) >= 8)
+        Check("virginica test predictions correct >= 9", confusion(2, 2) >= 9)
 
         ' 5. Probabilities: valid distribution, predicted class is argmax, all classes predicted.
         Dim probOk As Boolean = True

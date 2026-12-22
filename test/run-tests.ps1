@@ -787,6 +787,132 @@ try {
     if (Test-Path $tensorDotnetTemp) { Remove-Item $tensorDotnetTemp -Recurse -Force }
 }
 
+# 12g. AXIOM BCL KMeans static library (tensor-based K-Means) + KMeans AXIOM demo + VB.NET Iris clustering test.
+$bclKmDir = Join-Path $here "..\bcl\src\KMeans"
+$bclKmProj = Join-Path $bclKmDir "KMeans.axproj"
+$bclKmBin = Join-Path $bclKmDir "bin"
+$kmDemoDir = Join-Path $here "..\demo\KMeansAxiom"
+$kmDemoProj = Join-Path $kmDemoDir "KMeansDemo.axproj"
+$kmDemoBin = Join-Path $kmDemoDir "bin"
+$vbKmDir = Join-Path $here "..\demo\VbKMeansDemo"
+$vbKmProj = Join-Path $vbKmDir "VbKMeansDemo.vbproj"
+$kmDotnetTemp = Join-Path $here "tmp_kmeans_dotnet"
+try {
+    if (Test-Path $bclKmBin) { Remove-Item $bclKmBin -Recurse -Force }
+    if (Test-Path $kmDemoBin) { Remove-Item $kmDemoBin -Recurse -Force }
+    if (Test-Path (Join-Path $vbKmDir "bin")) { Remove-Item (Join-Path $vbKmDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbKmDir "obj")) { Remove-Item (Join-Path $vbKmDir "obj") -Recurse -Force }
+    if (Test-Path $kmDotnetTemp) { Remove-Item $kmDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $kmDotnetTemp -Force | Out-Null
+
+    # 1) KMeans BCL static library (references the Tensor BCL).
+    $r = Invoke-Axc @("build", $bclKmProj, "--diags=json")
+    Check "BCL KMeans static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL KMeans build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL KMeans sources" ((@($j.sources) -join ",") -eq "kmeans.axm")
+    Check "BCL KMeans outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL KMeans emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule))
+    $bclKmIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL KMeans IR exports K-Means APIs" ($bclKmIrText -like '*define dso_local ptr @axm_fn_kmeans_fit*' -and $bclKmIrText -like '*define dso_local ptr @axm_fn_kmeans_predict*' -and $bclKmIrText -like '*define dso_local double @axm_fn_kmeans_inertia*')
+    Check "BCL KMeans IR references Tensor BCL" ($bclKmIrText -like '*declare ptr @axm_fn_tensor_f64_matmul*' -or $bclKmIrText -like '*@axm_fn_tensor_f64_sub*')
+
+    # 2) KMeans demo AXIOM project uses KMeans BCL + DataFrame/CSV BCL on demo/bezdekIris.csv.
+    $r = Invoke-Axc @("build", $kmDemoProj, "--diags=json")
+    Check "KMeans demo AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "KMeans demo AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "KMeans demo AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "KMeans demo exports 4 APIs" (@($j.exports).Count -eq 4)
+    $kmDemoIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "KMeans demo IR declares BCL functions" ($kmDemoIrText -like '*declare ptr @axm_fn_kmeans_fit*' -and $kmDemoIrText -like '*declare ptr @axm_fn_df_from_csv*' -and $kmDemoIrText -like '*declare ptr @axm_fn_df_col_f64*')
+    $kmInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "KMeans demo VB interop APIs" ($kmInteropText -like "*Public Function kmeans_demo_iris_fit(path As String, k As Long, max_iters As Long, seed As Long, labels_out As Double(), centroids_out As Double(), stats_out As Double()) As Long*" -and $kmInteropText -like "*Public Function kmeans_demo_iris_purity(path As String, labels_in As Double(), n As Long, k As Long) As Double*")
+
+    # 3) VB.NET demo clusters demo/bezdekIris.csv through the AXIOM APIs and verifies WCSS/purity/predict/determinism.
+    $dotnetExe = (Get-Command dotnet).Source
+    $kmBuild = Invoke-Cmd $dotnetExe @("build", $vbKmProj, "-v", "minimal", "--nologo", "-m:1") $here $kmDotnetTemp
+    Check "VB KMeans demo builds" ($kmBuild.ExitCode -eq 0)
+    if ($kmBuild.ExitCode -ne 0) {
+        Write-Host $kmBuild.StdOut
+        Write-Host $kmBuild.StdErr
+    } else {
+        $kmExe = Join-Path $vbKmDir "bin\Debug\net10.0\VbKMeansDemo.exe"
+        Check "VB KMeans demo exe exists" (Test-Path $kmExe)
+        if (Test-Path $kmExe) {
+            $kmRun = Invoke-Cmd $kmExe @() $vbKmDir $kmDotnetTemp
+            Check "VB KMeans demo exits 0" ($kmRun.ExitCode -eq 0)
+            Check "VB KMeans demo checks pass" ($kmRun.StdOut -like "*KMeans BCL demo checks: 33, failures: 0*")
+            Check "VB KMeans demo reports Iris inertia/purity" ($kmRun.StdOut -like "*inertia=78.85144142614598*" -and $kmRun.StdOut -like "*purity=0.8933333333333333*")
+        }
+    }
+} finally {
+    if (Test-Path $kmDotnetTemp) { Remove-Item $kmDotnetTemp -Recurse -Force }
+}
+
+# 12h. AXIOM BCL Mlp static library (tensor-based MLP) + MlpTensor AXIOM demo + VB.NET Iris MLP test.
+$bclMlDir = Join-Path $here "..\bcl\src\Mlp"
+$bclMlProj = Join-Path $bclMlDir "Mlp.axproj"
+$bclMlBin = Join-Path $bclMlDir "bin"
+$mlDemoDir = Join-Path $here "..\demo\MlpTensorAxiom"
+$mlDemoProj = Join-Path $mlDemoDir "MlpTensorDemo.axproj"
+$mlDemoBin = Join-Path $mlDemoDir "bin"
+$vbMlDir = Join-Path $here "..\demo\VbMlpTensorDemo"
+$vbMlProj = Join-Path $vbMlDir "VbMlpTensorDemo.vbproj"
+$mlDotnetTemp = Join-Path $here "tmp_mlp_tensor_dotnet"
+try {
+    if (Test-Path $bclMlBin) { Remove-Item $bclMlBin -Recurse -Force }
+    if (Test-Path $mlDemoBin) { Remove-Item $mlDemoBin -Recurse -Force }
+    if (Test-Path (Join-Path $vbMlDir "bin")) { Remove-Item (Join-Path $vbMlDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbMlDir "obj")) { Remove-Item (Join-Path $vbMlDir "obj") -Recurse -Force }
+    if (Test-Path $mlDotnetTemp) { Remove-Item $mlDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $mlDotnetTemp -Force | Out-Null
+
+    # 1) Mlp BCL static library (references the Tensor BCL).
+    $r = Invoke-Axc @("build", $bclMlProj, "--diags=json")
+    Check "BCL Mlp static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL Mlp build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL Mlp sources" ((@($j.sources) -join ",") -eq "mlp.axm")
+    Check "BCL Mlp outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL Mlp emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule))
+    $bclMlIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL Mlp IR exports MLP APIs" ($bclMlIrText -like '*define dso_local ptr @axm_fn_mlp_model_init*' -and $bclMlIrText -like '*define dso_local ptr @axm_fn_mlp_fit*' -and $bclMlIrText -like '*define dso_local double @axm_fn_mlp_loss*')
+    Check "BCL Mlp IR references Tensor BCL" ($bclMlIrText -like '*declare ptr @axm_fn_tensor_f64_matmul*')
+
+    # 2) MlpTensor demo AXIOM project uses Mlp BCL + DataFrame/CSV BCL on demo/bezdekIris.csv.
+    $r = Invoke-Axc @("build", $mlDemoProj, "--diags=json")
+    Check "MlpTensor demo AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "MlpTensor demo AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "MlpTensor demo AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "MlpTensor demo exports 2 APIs" (@($j.exports).Count -eq 2)
+    $mlDemoIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "MlpTensor demo IR declares BCL functions" ($mlDemoIrText -like '*declare ptr @axm_fn_mlp_fit*' -and $mlDemoIrText -like '*declare ptr @axm_fn_mlp_model_init*' -and $mlDemoIrText -like '*declare ptr @axm_fn_df_from_csv*')
+    $mlInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "MlpTensor demo VB interop APIs" ($mlInteropText -like "*Public Function mlp_demo_iris_run(path As String, hidden As Long, act As Long, epochs As Long, lr As Double, seed As Long, metrics As Double(), test_labels_out As Double(), test_preds_out As Double(), test_probs_out As Double()) As Long*" -and $mlInteropText -like "*Public Function mlp_demo_selfcheck() As Boolean*")
+
+    # 3) VB.NET demo trains/evaluates the tensor MLP on demo/bezdekIris.csv (stratified split, deterministic).
+    $dotnetExe = (Get-Command dotnet).Source
+    $mlBuild = Invoke-Cmd $dotnetExe @("build", $vbMlProj, "-v", "minimal", "--nologo", "-m:1") $here $mlDotnetTemp
+    Check "VB MlpTensor demo builds" ($mlBuild.ExitCode -eq 0)
+    if ($mlBuild.ExitCode -ne 0) {
+        Write-Host $mlBuild.StdOut
+        Write-Host $mlBuild.StdErr
+    } else {
+        $mlExe = Join-Path $vbMlDir "bin\Debug\net10.0\VbMlpTensorDemo.exe"
+        Check "VB MlpTensor demo exe exists" (Test-Path $mlExe)
+        if (Test-Path $mlExe) {
+            $mlRun = Invoke-Cmd $mlExe @() $vbMlDir $mlDotnetTemp
+            Check "VB MlpTensor demo exits 0" ($mlRun.ExitCode -eq 0)
+            Check "VB MlpTensor demo checks pass" ($mlRun.StdOut -like "*MLP BCL demo checks: 29, failures: 0*")
+            Check "VB MlpTensor demo reports accuracy/loss" ($mlRun.StdOut -like "*MLP 4->16 tanh->3*" -and $mlRun.StdOut -like "*train_acc=0.9833333333333333, test_acc=0.9666666666666667*")
+        }
+    }
+} finally {
+    if (Test-Path $mlDotnetTemp) { Remove-Item $mlDotnetTemp -Recurse -Force }
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
