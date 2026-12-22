@@ -14,10 +14,11 @@ Namespace CodeGen
     Friend Enum AxKind
         Unit
         Bottom
-        IntValue
+        Integer
         Bool
         Float
         Str
+        Array
     End Enum
 
     ''' <summary>Semantic type used during LLVM IR type inference and emission.</summary>
@@ -29,11 +30,17 @@ Namespace CodeGen
 
         Public ReadOnly Property Kind As AxKind
         Public ReadOnly Property IRType As IRType
+        Public ReadOnly Property ElementType As AxType
 
-        Private Sub New(kind As AxKind, irType As IRType)
+        Private Sub New(kind As AxKind, irType As IRType, Optional elementType As AxType = Nothing)
             Me.Kind = kind
             Me.IRType = irType
+            Me.ElementType = elementType
         End Sub
+
+        Public Shared Function ArrayOf(elementType As AxType) As AxType
+            Return New AxType(AxKind.Array, IRType.Ptr, elementType)
+        End Function
 
         Public Shared Function IntegerType(irType As IRType) As AxType
             Return New AxType(AxKind.IntValue, irType)
@@ -85,6 +92,12 @@ Namespace CodeGen
             End Get
         End Property
 
+        Public ReadOnly Property IsArray As Boolean
+            Get
+                Return Kind = AxKind.Array
+            End Get
+        End Property
+
         Public ReadOnly Property IsNumeric As Boolean
             Get
                 Return Kind = AxKind.IntValue OrElse Kind = AxKind.Float
@@ -97,6 +110,8 @@ Namespace CodeGen
             Select Case Kind
                 Case AxKind.IntValue, AxKind.Float
                     Return String.Equals(IRType.ToString(), other.IRType.ToString(), StringComparison.Ordinal)
+                Case AxKind.Array
+                    Return ElementType IsNot Nothing AndAlso other.ElementType IsNot Nothing AndAlso ElementType.SameAs(other.ElementType)
                 Case Else
                     Return True
             End Select
@@ -112,6 +127,8 @@ Namespace CodeGen
                     Return "Bool"
                 Case AxKind.Str
                     Return "Str"
+                Case AxKind.Array
+                    Return "Arr " & If(ElementType Is Nothing, "?", ElementType.Describe())
                 Case AxKind.Float
                     Return If(IRType.Kind = IRTypeKind.Float32, "F32", "F64")
                 Case AxKind.IntValue
@@ -156,6 +173,7 @@ Namespace CodeGen
         Float32
         [Boolean]
         Utf8String
+        F64Array
         Void
     End Enum
 
