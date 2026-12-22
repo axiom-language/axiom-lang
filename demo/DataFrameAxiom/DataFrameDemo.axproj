@@ -1,0 +1,37 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "DataFrameDemo",
+  "version": "1.0.0",
+  "description": "AXIOM DataFrame demo/test project: consumes the Axiom.BCL.DataFrame static library (which references Axiom.BCL.Csv) and exposes R-like data-frame test APIs to VB.NET.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "DataFrameDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.DataFrame",
+  "interopModule": "DataFrameDemoInterop",
+  "interopFile": "bin/DataFrameDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "df_demo_nrow",
+    "df_demo_ncol",
+    "df_demo_colnames",
+    "df_demo_col_index",
+    "df_demo_cell",
+    "df_demo_cell_by_name",
+    "df_demo_col_mean",
+    "df_demo_col_sum",
+    "df_demo_filter_class",
+    "df_demo_select_features",
+    "df_demo_arrange_col",
+    "df_demo_group_count_csv",
+    "df_demo_group_mean_csv",
+    "df_demo_roundtrip",
+    "df_demo_operations_selfcheck"
+  ],
+  "references": [ "../../bcl/src/DataFrame/DataFrame.axproj" ]
+}

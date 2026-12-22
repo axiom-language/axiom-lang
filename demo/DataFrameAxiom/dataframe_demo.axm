@@ -1,0 +1,141 @@
+; AXIOM DataFrame demo project: consumes Axiom.BCL.DataFrame (static library)
+; and exposes VB.NET-friendly test APIs for R-like DataFrame operations.
+
+(use coll [vec len map filter slice])
+(use str [str fmt split join])
+
+; --- metadata / cell access -------------------------------------------------
+
+(defn df_demo_nrow (path Str) -> Int
+  (df_nrow (df_from_csv path)))
+
+(defn df_demo_ncol (path Str) -> Int
+  (df_ncol (df_from_csv path)))
+
+(defn df_demo_colnames (path Str) -> Str
+  (join "|" (df_colnames (df_from_csv path))))
+
+(defn df_demo_col_index (path Str) (column_name Str) -> Int
+  (df_col_index (df_from_csv path) column_name))
+
+(defn df_demo_cell (path Str) (row Int) (col Int) -> Str
+  (df_cell (df_from_csv path) row col))
+
+(defn df_demo_cell_by_name (path Str) (row Int) (column_name Str) -> Str
+  (df_cell_by_name (df_from_csv path) row column_name))
+
+; --- numeric summaries ------------------------------------------------------
+
+(defn df_demo_col_mean (path Str) (col Int) -> F64
+  (df_col_mean_f64 (df_from_csv path) col))
+
+(defn df_demo_col_sum (path Str) (col Int) -> F64
+  (df_col_sum_f64 (df_from_csv path) col))
+
+; --- filter class and copy 4 feature columns into an output array -----------
+
+(defn df_demo_filter_class (path Str) (class_name Str) (dst (Arr F64)) (max_rows Int) -> Int
+  (let ((df (df_from_csv path))
+        (sub (df_filter df (fn (row) (= (at row 5) class_name))))
+        (n (df_nrow sub))
+        (limit (if (< n max_rows) n max_rows)))
+    (let ((c1 (df_col_f64 sub 1))
+          (c2 (df_col_f64 sub 2))
+          (c3 (df_col_f64 sub 3))
+          (c4 (df_col_f64 sub 4)))
+      (loop ((r 0))
+        (if (>= r limit)
+            limit
+            (let ((base (* r 4)))
+              (set! (at dst (+ base 0)) (at c1 r))
+              (set! (at dst (+ base 1)) (at c2 r))
+              (set! (at dst (+ base 2)) (at c3 r))
+              (set! (at dst (+ base 3)) (at c4 r))
+              (recur (+ r 1))))))))
+
+; --- select columns by comma-separated names and write numeric values -------
+
+(defn df_demo_select_features (path Str) (names_csv Str) (dst (Arr F64)) (max_rows Int) -> Int
+  (let ((df (df_from_csv path))
+        (selected_names (split names_csv ","))
+        (sub (df_select df selected_names))
+        (n (df_nrow sub))
+        (m (df_ncol sub))
+        (limit (if (< n max_rows) n max_rows)))
+    (let ((cols (for_collect (c (range 0 m)) (df_col_f64 sub c))))
+      (loop ((r 0))
+        (if (>= r limit)
+            (* limit m)
+            (let ((base (* r m)))
+              (for (c_out (range 0 m))
+                (set! (at dst (+ base c_out)) (at (at cols c_out) r)))
+              (recur (+ r 1))))))))
+
+; --- arrange (sort) by a numeric key column and write a value column --------
+
+(defn df_demo_arrange_col (path Str) (key_col Int) (descending Bool) (value_col Int) (dst (Arr F64)) (max_rows Int) -> Int
+  (let ((df (df_from_csv path))
+        (sorted_df (df_arrange_f64 df key_col descending))
+        (n (df_nrow sorted_df))
+        (limit (if (< n max_rows) n max_rows))
+        (vals (df_col_f64 sorted_df value_col)))
+    (loop ((r 0))
+      (if (>= r limit)
+          limit
+          (let ((v (at vals r)))
+            (set! (at dst r) v)
+            (recur (+ r 1)))))))
+
+; --- grouping summaries returned as derived CSV text ------------------------
+
+(defn df_demo_group_count_csv (path Str) (col Int) -> Str
+  (let ((df (df_from_csv path)))
+    (df_to_csv_text (df_group_count df col))))
+
+(defn df_demo_group_mean_csv (path Str) (group_col Int) (value_col Int) -> Str
+  (let ((summary (df_group_mean_f64 (df_from_csv path) group_col value_col)))
+    (df_to_csv_text summary)))
+
+; --- CSV read/write roundtrip for a DataFrame -------------------------------
+
+(defn df_demo_roundtrip (path Str) (tmp_path Str) -> Bool
+  (let ((df (df_from_csv path)))
+    (df_to_csv tmp_path df)
+    (let ((df2 (df_from_csv tmp_path)))
+      (= df df2))))
+
+; --- constructor/manipulation self-check (mutate/rename/drop/sort/filter/select/CSV text) ---
+
+(defn df_demo_operations_selfcheck -> Bool
+  (let ((df (df_new ["name" "a" "b"]
+                    [["x" "1" "2"]
+                     ["y" "2" "4"]
+                     ["z" "3" "1"]])))
+    (let ((df2 (df_mutate_f64 df "a_plus_b" [3.0 6.0 4.0])))
+      (let ((df3 (df_rename_col df2 "a_plus_b" "sum")))
+        (let ((df4 (df_drop_col df3 "b")))
+          (let ((df5 (df_arrange_f64 df4 1 true)))
+            (let ((df_sel (df_select df4 ["name" "a"]))
+                  (df_flt (df_filter df4 (fn (row) (!= (at row 0) "y")))))
+              (let ((head2 (df_head df4 2))
+                    (mid (df_slice_rows df4 1 3))
+                    (ints (df_col_int df4 1)))
+                (assert! (= (df_nrow df) 3))
+                (assert! (= (df_ncol df) 3))
+                (assert! (= (df_ncol df2) 4))
+                (assert! (= (df_cell_by_name df2 0 "a_plus_b") "3.0"))
+                (assert! (= (df_ncol df4) 3))
+                (assert! (= (df_cell df4 0 2) "3.0"))
+                (assert! (= (df_nrow head2) 2))
+                (assert! (= (df_nrow mid) 2))
+                (assert! (= (df_cell mid 0 0) "y"))
+                (assert! (= (at ints 2) 3))
+                (assert! (= (df_cell df5 0 0) "z"))
+                (assert! (= (df_cell df5 2 0) "x"))
+                (assert! (= (df_ncol df_sel) 2))
+                (assert! (= (df_cell df_sel 1 1) "2"))
+                (assert! (= (df_nrow df_flt) 2))
+                (assert! (= (df_cell df_flt 0 0) "x"))
+                (assert! (= (df_cell df_flt 1 0) "z"))
+                (assert! (= (df_from_csv_text (df_to_csv_text df5)) df5))
+                true))))))))
