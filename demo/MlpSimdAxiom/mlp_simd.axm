@@ -1,0 +1,233 @@
+; MLP classifier implemented in AXIOM with SIMD (V4 F64) kernels.
+;
+; Architecture: d inputs -> h hidden units (ReLU) -> classes outputs (softmax).
+; Loss: softmax cross-entropy. Training: online SGD, one pass over n samples per epoch.
+;
+; ABI contract (identical to demo/MlpAxiom/mlp.axm; arrays are caller-allocated, row-major, Arr F64):
+;   samples[i*d + j]              input features (n x d)
+;   targets[i*classes + c]        one-hot target probabilities (n x classes)
+;   w1[k*d + j]                   hidden weights (h x d)
+;   b1[k]                         hidden biases (h)
+;   w2[c*h + k]                   output weights (classes x h)
+;   b2[c]                         output biases (classes)
+;   probs[i*classes + c]          output softmax probabilities (n x classes)
+;
+; Forward/backward workspace layout (Arr F64, length >= 2*h + 2*classes + 2):
+;   [0 .. h-1]                         a1 (hidden activations)
+;   [h .. h+classes-1]                 logits (pre-softmax)
+;   [h+classes .. h+2*classes-1]       probabilities
+;   [h+2*classes .. 2*h+2*classes-1]   delta1 (hidden gradients)
+;   [2*h+2*classes]                    max logit
+;   [2*h+2*classes+1]                  sum(exp(logit - max))
+;
+; SIMD kernels (V4 F64, with scalar tails when the vector length is not a multiple of 4):
+;   mlp_dot            : 4-wide dot product (vector multiply + horizontal sum)
+;   mlp_forward        : hidden/output layer dot products use mlp_dot
+;   mlp_backward_sample: hidden deltas, w2 rows and w1 rows are updated 4 lanes at a time
+; mlp_exp/mlp_log_small softmax scalar transcendental approximations are unchanged.
+
+(defn mlp_exp (x F64) -> F64
+  ; Range reduction by 2^18, degree-14 Taylor series, then 18 squarings.
+  (let ((z (loop ((i 0) (y x))
+              (if (= i 18)
+                  y
+                  (recur (+ i 1) (* y 0.5)))))
+        (s (loop ((k 0) (term 1.0) (sum 1.0))
+             (if (= k 14)
+                 sum
+                 (let ((nextTerm (* term (/ z (toF64 (+ k 1))))))
+                   (recur (+ k 1) nextTerm (+ sum nextTerm)))))))
+    (loop ((i 0) (y s))
+      (if (= i 18)
+          y
+          (recur (+ i 1) (* y y))))))
+
+(defn mlp_log_small (s F64) -> F64
+  ; log(s) for s in [1, classes] using 2*atanh((s-1)/(s+1)).
+  (let ((z (/ (- s 1.0) (+ s 1.0)))
+        (z2 (* (/ (- s 1.0) (+ s 1.0)) (/ (- s 1.0) (+ s 1.0)))))
+    (* 2.0
+       (loop ((k 0) (powZ z) (sum 0.0))
+         (if (= k 24)
+             sum
+             (recur (+ k 1)
+                    (* powZ z2)
+                    (+ sum (/ powZ (toF64 (+ (* 2 k) 1))))))))))
+
+(defn mlp_dot (x (Arr F64)) (xoff Int) (w (Arr F64)) (woff Int) (len Int) -> F64
+  ; Sum_{i<len} x[xoff+i] * w[woff+i] using V4 F64 blocks and a scalar tail.
+  (let ((blocks (div len 4)))
+    (let ((head (loop ((b 0) (acc (v4 0.0 0.0 0.0 0.0)))
+                  (if (= b blocks)
+                      acc
+                      (let ((off (* b 4)))
+                        (recur (+ b 1)
+                               (+ acc (* (v4_load x (+ xoff off))
+                                         (v4_load w (+ woff off))))))))))
+      (loop ((i (* blocks 4)) (s (hsum head)))
+        (if (= i len)
+            s
+            (recur (+ i 1)
+                   (+ s (* (at x (+ xoff i)) (at w (+ woff i))))))))))
+
+(defn mlp_init (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+               (d Int) (h Int) (classes Int) (seed Int) -> Unit
+  (assert! (and (> d 0) (and (> h 0) (> classes 0))))
+  (let ((n1 (* h d))
+        (n2 (* classes h))
+        (scale 0.7))
+    (let ((s1 (loop ((i 0) (st seed))
+                (if (= i n1)
+                    st
+                    (let ((nx (mod (+ (* st 1103515245) 12345) 2147483647)))
+                      (set! (at w1 i) (* scale (- (* 2.0 (/ (toF64 nx) 2147483647.0)) 1.0)))
+                      (recur (+ i 1) nx))))))
+      (let ((s2 (loop ((i 0) (st s1))
+                  (if (= i n2)
+                      st
+                      (let ((nx (mod (+ (* st 1103515245) 12345) 2147483647)))
+                        (set! (at w2 i) (* scale (- (* 2.0 (/ (toF64 nx) 2147483647.0)) 1.0)))
+                        (recur (+ i 1) nx))))))
+        (for (i (range 0 h))
+          (set! (at b1 i) 0.0))
+        (for (i (range 0 classes))
+          (set! (at b2 i) 0.0))))))
+
+(defn mlp_forward (samples (Arr F64)) (row Int) (d Int) (h Int) (classes Int)
+                  (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+                  (ws (Arr F64)) -> Unit
+  (let ((offProb (+ h classes))
+        (offStat (+ (+ h classes) (+ classes h)))
+        (xoff (* row d)))
+    ; Hidden layer: z1[k] = b1[k] + dot(x[row], w1[k]), a1[k] = relu(z1[k]).
+    (for (k (range 0 h))
+      (let ((z (+ (at b1 k) (mlp_dot samples xoff w1 (* k d) d))))
+        (set! (at ws k) (if (> z 0.0) z 0.0))))
+    ; Output layer logits: z2[c] = b2[c] + dot(a1, w2[c]).
+    (for (c (range 0 classes))
+      (set! (at ws (+ h c))
+            (+ (at b2 c) (mlp_dot ws 0 w2 (* c h) h))))
+    ; Softmax with max subtraction; store max and sumExp for loss.
+    (let ((mx (loop ((c 0) (best (at ws h)))
+                (if (= c classes)
+                    best
+                    (recur (+ c 1)
+                           (if (> (at ws (+ h c)) best)
+                               (at ws (+ h c))
+                               best))))))
+      (let ((sumExp (loop ((c 0) (acc 0.0))
+                      (if (= c classes)
+                          acc
+                          (let ((e (mlp_exp (- (at ws (+ h c)) mx))))
+                            (set! (at ws (+ offProb c)) e)
+                            (recur (+ c 1) (+ acc e)))))))
+        (for (c (range 0 classes))
+          (set! (at ws (+ offProb c)) (/ (at ws (+ offProb c)) sumExp)))
+        (set! (at ws offStat) mx)
+        (set! (at ws (+ offStat 1)) sumExp)))))
+
+(defn mlp_loss_sample (targets (Arr F64)) (row Int) (h Int) (classes Int) (ws (Arr F64)) -> F64
+  (let ((offProb (+ h classes))
+        (offStat (+ (+ h classes) (+ classes h)))
+        (mx (at ws offStat))
+        (sumExp (at ws (+ offStat 1)))
+        (logS (mlp_log_small sumExp))
+        (dot (mlp_dot targets (* row classes) ws offProb classes)))
+    (+ (- mx dot) logS)))
+
+(defn mlp_backward_sample (samples (Arr F64)) (targets (Arr F64)) (row Int)
+                          (d Int) (h Int) (classes Int)
+                          (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+                          (lr F64) (ws (Arr F64)) -> Unit
+  (let ((offProb (+ h classes))
+        (offDelta1 (+ (+ h classes) classes))
+        (hblocks (div h 4))
+        (dblocks (div d 4))
+        (xoff (* row d))
+        (toff (* row classes)))
+    ; Hidden deltas use the pre-update output weights; vectorized over hidden units.
+    (for (b (range 0 hblocks))
+      (let ((off (* b 4))
+            (acc (loop ((c 0) (s (v4 0.0 0.0 0.0 0.0)))
+                   (if (= c classes)
+                       s
+                       (let ((delta (- (at ws (+ offProb c))
+                                       (at targets (+ toff c)))))
+                         (recur (+ c 1)
+                                (+ s (* (v4_splat delta)
+                                        (v4_load w2 (+ (* c h) off))))))))))
+        (v4_store ws (+ offDelta1 off) acc)))
+    (for (k (range (* hblocks 4) h))
+      (let ((d1 (loop ((c 0) (acc 0.0))
+                  (if (= c classes)
+                      acc
+                      (recur (+ c 1)
+                             (+ acc (* (- (at ws (+ offProb c))
+                                          (at targets (+ toff c)))
+                                       (at w2 (+ (* c h) k)))))))))
+        (set! (at ws (+ offDelta1 k)) d1)))
+    ; ReLU mask using the pre-update hidden activations at ws[0 .. h-1].
+    (for (k (range 0 h))
+      (set! (at ws (+ offDelta1 k))
+            (if (> (at ws k) 0.0) (at ws (+ offDelta1 k)) 0.0)))
+    ; Update output layer (b2, w2); w2 rows vectorized over h.
+    (for (c (range 0 classes))
+      (let ((delta (- (at ws (+ offProb c))
+                      (at targets (+ toff c))))
+            (scaled (* lr delta)))
+        (set! (at b2 c) (- (at b2 c) (* lr delta)))
+        (for (b (range 0 hblocks))
+          (let ((off (* b 4)))
+            (v4_store w2 (+ (* c h) off)
+                      (- (v4_load w2 (+ (* c h) off))
+                         (* (v4_splat scaled) (v4_load ws off))))))
+        (for (k (range (* hblocks 4) h))
+          (set! (at w2 (+ (* c h) k))
+                (- (at w2 (+ (* c h) k))
+                   (* scaled (at ws k)))))))
+    ; Update hidden layer (b1, w1); w1 rows vectorized over d.
+    (for (k (range 0 h))
+      (let ((delta (at ws (+ offDelta1 k)))
+            (scaled (* lr delta)))
+        (set! (at b1 k) (- (at b1 k) (* lr delta)))
+        (for (b (range 0 dblocks))
+          (let ((off (* b 4)))
+            (v4_store w1 (+ (* k d) off)
+                      (- (v4_load w1 (+ (* k d) off))
+                         (* (v4_splat scaled) (v4_load samples (+ xoff off)))))))
+        (for (j (range (* dblocks 4) d))
+          (set! (at w1 (+ (* k d) j))
+                (- (at w1 (+ (* k d) j))
+                   (* scaled (at samples (+ xoff j))))))))))
+
+(defn mlp_train_sample (samples (Arr F64)) (targets (Arr F64)) (row Int)
+                        (d Int) (h Int) (classes Int)
+                        (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+                        (lr F64) (ws (Arr F64)) -> F64
+  (mlp_forward samples row d h classes w1 b1 w2 b2 ws)
+  (let ((loss (mlp_loss_sample targets row h classes ws)))
+    (mlp_backward_sample samples targets row d h classes w1 b1 w2 b2 lr ws)
+    loss))
+
+(defn mlp_train_epoch (samples (Arr F64)) (targets (Arr F64)) (n Int)
+                       (d Int) (h Int) (classes Int)
+                       (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+                       (lr F64) (ws (Arr F64)) -> F64
+  (assert! (and (> n 0) (and (> d 0) (and (> h 0) (and (> classes 0) (> lr 0.0))))))
+  (loop ((row 0) (lossSum 0.0))
+    (if (= row n)
+        (/ lossSum (toF64 n))
+        (let ((loss (mlp_train_sample samples targets row d h classes
+                                      w1 b1 w2 b2 lr ws)))
+          (recur (+ row 1) (+ lossSum loss))))))
+
+(defn mlp_predict_proba (samples (Arr F64)) (n Int) (d Int) (h Int) (classes Int)
+                         (w1 (Arr F64)) (b1 (Arr F64)) (w2 (Arr F64)) (b2 (Arr F64))
+                         (probs (Arr F64)) (ws (Arr F64)) -> Unit
+  (assert! (and (> n 0) (and (> d 0) (and (> h 0) (> classes 0)))))
+  (let ((offProb (+ h classes)))
+    (for (row (range 0 n))
+      (mlp_forward samples row d h classes w1 b1 w2 b2 ws)
+      (for (c (range 0 classes))
+        (set! (at probs (+ (* row classes) c))
+              (at ws (+ offProb c)))))))

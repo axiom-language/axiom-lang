@@ -1,0 +1,24 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "MlpSimdDemo",
+  "version": "1.0.0",
+  "description": "SIMD (V4 F64) MLP (4-h-ReLU-softmax-3) implementation in AXIOM: vectorized forward/backward dot products, deterministic init, SGD cross-entropy training epoch and probability inference.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "MlpSimdDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.MlpSimd",
+  "interopModule": "MlpSimdDemoInterop",
+  "interopFile": "bin/MlpSimdDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "mlp_init",
+    "mlp_train_epoch",
+    "mlp_predict_proba"
+  ]
+}

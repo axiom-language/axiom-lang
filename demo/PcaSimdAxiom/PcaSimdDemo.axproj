@@ -1,0 +1,20 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "PcaSimdDemo",
+  "version": "1.0.0",
+  "description": "SIMD (V4 F64) PCA dimensionality reduction library written in AXIOM (mean/covariance/scores kernels vectorized, native x64 LLVM build).",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "PcaSimdDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.PcaSimd",
+  "interopModule": "PcaSimdDemoInterop",
+  "interopFile": "bin/PcaSimdDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [ "pca_fit" ]
+}

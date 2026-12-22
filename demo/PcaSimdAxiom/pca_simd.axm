@@ -1,0 +1,209 @@
+; PCA dimensionality reduction implemented in AXIOM with SIMD (V4 F64) kernels.
+;
+; ABI contract (identical to demo/PcaAxiom/pca.axm; all arrays row-major, caller-allocated, Arr F64):
+;   samples[i*d + c]          input observations (n rows, d features)
+;   scores[i*k + j]           output PCA scores (n rows, top k components)
+;   loadings[j*d + c]         output principal components as rows (k x d), sorted by eigenvalue descending
+;   means[c]                  output feature means (d)
+;   explained[j]              output explained variance ratio eigenvalue_j / sum(eigenvalues) (k)
+;   eigenvalues[j]            output sorted eigenvalues descending (k)
+;   workspace                 scratch of at least 2*d*d + 2*d F64 values
+;
+; Workspace layout:
+;   A (symmetric covariance / Jacobi matrix): [0 .. d*d-1]
+;   V (eigenvectors, columns are eigenvectors): [d*d .. 2*d*d-1]
+;   eig (eigenvalues before sorting): [2*d*d .. 2*d*d+d-1]
+;   order (indices sorted by eigenvalue descending, stored as F64): [2*d*d+d .. 2*d*d+2*d-1]
+;
+; SIMD kernels (V4 F64, with scalar tails when d is not a multiple of 4):
+;   pca_mean   : accumulate four feature columns per row with vector loads
+;   pca_cov    : accumulate four covariance columns per row (vector subtract/multiply/add)
+;   pca_scores : centered-data x loading dot products with vector multiply + hsum
+; Jacobi rotation stays scalar: it is O(d^3) on the small d x d matrix whereas the
+; data kernels above are O(n*d), O(n*d^2) and O(n*k*d).
+
+(defn pca_abs (x F64) -> F64
+  (if (< x 0.0) (- 0.0 x) x))
+
+(defn pca_sqrt (x F64) -> F64
+  (if (<= x 0.0)
+      0.0
+      (loop ((i 0) (y (if (< x 1.0) 1.0 x)))
+        (if (= i 60)
+            y
+            (recur (+ i 1) (* 0.5 (+ y (/ x y))))))))
+
+(defn pca_mean (samples (Arr F64)) (n Int) (d Int) (means (Arr F64)) -> Unit
+  (let ((blocks (div d 4))
+        (invn (/ 1.0 (toF64 n))))
+    (for (b (range 0 blocks))
+      (let ((off (* b 4))
+            (acc (loop ((i 0) (s (v4 0.0 0.0 0.0 0.0)))
+                   (if (= i n)
+                       s
+                       (recur (+ i 1)
+                              (+ s (v4_load samples (+ (* i d) off))))))))
+        (v4_store means off (* acc (v4_splat invn)))))
+    (for (j (range (* blocks 4) d))
+      (let ((s (loop ((i 0) (acc 0.0))
+                   (if (= i n)
+                       acc
+                       (recur (+ i 1) (+ acc (at samples (+ (* i d) j))))))))
+        (set! (at means j) (/ s (toF64 n)))))))
+
+(defn pca_cov (samples (Arr F64)) (n Int) (d Int) (means (Arr F64)) (ws (Arr F64)) -> Unit
+  (let ((invn (/ 1.0 (toF64 n)))
+        (blocks (div d 4)))
+    (for (p (range 0 d))
+      (let ((mp (at means p)))
+        ; Vectorized q blocks: C[p, off..off+3] accumulated in row order.
+        (for (b (range 0 blocks))
+          (let ((off (* b 4))
+                (mvec (v4_load means off))
+                (acc (loop ((i 0) (s (v4 0.0 0.0 0.0 0.0)))
+                       (if (= i n)
+                           s
+                           (let ((row (v4_load samples (+ (* i d) off)))
+                                 (xip (- (at samples (+ (* i d) p)) mp)))
+                             (recur (+ i 1)
+                                    (+ s (* (v4_splat xip) (- row mvec)))))))))
+            (v4_store ws (+ (* p d) off) (* acc (v4_splat invn)))))
+        ; Tail q columns when d is not a multiple of 4.
+        (for (q (range (* blocks 4) d))
+          (let ((mq (at means q))
+                (s (loop ((i 0) (acc 0.0))
+                     (if (= i n)
+                         acc
+                         (recur (+ i 1)
+                                (+ acc (* (- (at samples (+ (* i d) p)) mp)
+                                          (- (at samples (+ (* i d) q)) mq))))))))
+            (set! (at ws (+ (* p d) q)) (* s invn))))))))
+
+(defn pca_init_v (ws (Arr F64)) (d Int) (offV Int) -> Unit
+  (for (r (range 0 d))
+    (for (c (range 0 d))
+      (set! (at ws (+ offV (+ (* r d) c)))
+            (if (= r c) 1.0 0.0)))))
+
+(defn pca_rotate (ws (Arr F64)) (d Int) (p Int) (q Int) -> Unit
+  (let ((apq (at ws (+ (* p d) q))))
+    (if (> (pca_abs apq) 1.0e-15)
+        (let ((app (at ws (+ (* p d) p)))
+              (aqq (at ws (+ (* q d) q)))
+              (tau (/ (- aqq app) (* 2.0 apq)))
+              (absTau (pca_abs tau))
+              (denom (+ absTau (pca_sqrt (+ 1.0 (* tau tau)))))
+              (t0 (/ 1.0 denom))
+              (t (if (< tau 0.0) (- 0.0 t0) t0))
+              (c (/ 1.0 (pca_sqrt (+ 1.0 (* t t)))))
+              (s (* t c))
+              (cs (* 2.0 s c))
+              (cc (* c c))
+              (ss (* s s))
+              (offV (* d d)))
+          ; Update the off-diagonal rows/columns of A.
+          (for (r (range 0 d))
+            (when (and (!= r p) (!= r q))
+              (let ((arp (at ws (+ (* r d) p)))
+                    (arq (at ws (+ (* r d) q)))
+                    (newrp (- (* c arp) (* s arq)))
+                    (newrq (+ (* s arp) (* c arq))))
+                (set! (at ws (+ (* r d) p)) newrp)
+                (set! (at ws (+ (* p d) r)) newrp)
+                (set! (at ws (+ (* r d) q)) newrq)
+                (set! (at ws (+ (* q d) r)) newrq))))
+          ; Update eigenvectors V = V * J.
+          (for (r (range 0 d))
+            (let ((vrp (at ws (+ offV (+ (* r d) p))))
+                  (vrq (at ws (+ offV (+ (* r d) q)))))
+              (set! (at ws (+ offV (+ (* r d) p))) (- (* c vrp) (* s vrq)))
+              (set! (at ws (+ offV (+ (* r d) q))) (+ (* s vrp) (* c vrq)))))
+          ; Update the 2x2 diagonal/off-diagonal block of A.
+          (set! (at ws (+ (* p d) p)) (+ (- (* cc app) (* cs apq)) (* ss aqq)))
+          (set! (at ws (+ (* q d) q)) (+ (+ (* ss app) (* cs apq)) (* cc aqq)))
+          (set! (at ws (+ (* p d) q)) 0.0)
+          (set! (at ws (+ (* q d) p)) 0.0))
+        ())))
+
+(defn pca_jacobi (ws (Arr F64)) (d Int) -> Unit
+  (loop ((sweep 0))
+    (when (< sweep 40)
+      (for (p (range 0 (- d 1)))
+        (for (q (range (+ p 1) d))
+          (pca_rotate ws d p q)))
+      (recur (+ sweep 1)))))
+
+(defn pca_order (ws (Arr F64)) (d Int) (offEig Int) (offOrder Int) -> Unit
+  (for (i (range 0 d))
+    (set! (at ws (+ offOrder i)) (toF64 i)))
+  ; Selection sort indices by eigenvalue descending.
+  (for (i (range 0 (- d 1)))
+    (let ((best (loop ((j (+ i 1)) (bi i))
+                  (if (= j d)
+                      bi
+                      (recur (+ j 1)
+                             (if (> (at ws (+ offEig (toInt (at ws (+ offOrder j)))))
+                                    (at ws (+ offEig (toInt (at ws (+ offOrder bi))))))
+                                 j
+                                 bi))))))
+      (let ((vi (at ws (+ offOrder i)))
+            (vb (at ws (+ offOrder best))))
+        (set! (at ws (+ offOrder i)) vb)
+        (set! (at ws (+ offOrder best)) vi)))))
+
+(defn pca_outputs (ws (Arr F64)) (d Int) (k Int) (loadings (Arr F64)) (explained (Arr F64)) (eigenvalues (Arr F64)) -> Unit
+  (let ((offV (* d d))
+        (offEig (+ (* d d) (* d d)))
+        (offOrder (+ (+ (* d d) (* d d)) d)))
+    (let ((total (loop ((i 0) (acc 0.0))
+                  (if (= i d)
+                      acc
+                      (recur (+ i 1) (+ acc (at ws (+ offEig i))))))))
+      (for (j (range 0 k))
+        (let ((p (toInt (at ws (+ offOrder j)))))
+          (let ((ev (at ws (+ offEig p))))
+            (set! (at eigenvalues j) ev)
+            (set! (at explained j) (if (= total 0.0) 0.0 (/ ev total)))
+            (for (c (range 0 d))
+              (set! (at loadings (+ (* j d) c))
+                    (at ws (+ offV (+ (* c d) p)))))))))))
+
+(defn pca_scores (samples (Arr F64)) (n Int) (d Int) (k Int) (means (Arr F64)) (loadings (Arr F64)) (scores (Arr F64)) -> Unit
+  (let ((blocks (div d 4)))
+    (for (i (range 0 n))
+      (let ((base (* i d)))
+        (for (j (range 0 k))
+          (let ((lbase (* j d))
+                (head (loop ((b 0) (acc 0.0))
+                        (if (= b blocks)
+                            acc
+                            (let ((off (* b 4)))
+                              (recur (+ b 1)
+                                     (+ acc (hsum (* (- (v4_load samples (+ base off))
+                                                       (v4_load means off))
+                                                    (v4_load loadings (+ lbase off)))))))))))
+            (set! (at scores (+ (* i k) j))
+                  (loop ((c (* blocks 4)) (s head))
+                    (if (= c d)
+                        s
+                        (recur (+ c 1)
+                               (+ s (* (- (at samples (+ base c)) (at means c))
+                                       (at loadings (+ lbase c))))))))))))))
+
+(defn pca_fit (samples (Arr F64)) (n Int) (d Int) (k Int)
+              (scores (Arr F64)) (loadings (Arr F64))
+              (means (Arr F64)) (explained (Arr F64)) (eigenvalues (Arr F64))
+              (workspace (Arr F64)) -> Unit
+  (assert! (and (> n 0) (and (> d 0) (and (> k 0) (<= k d)))))
+  (let ((offV (* d d))
+        (offEig (+ (* d d) (* d d)))
+        (offOrder (+ (+ (* d d) (* d d)) d)))
+    (pca_mean samples n d means)
+    (pca_cov samples n d means workspace)
+    (pca_init_v workspace d offV)
+    (pca_jacobi workspace d)
+    (for (i (range 0 d))
+      (set! (at workspace (+ offEig i)) (at workspace (+ (* i d) i))))
+    (pca_order workspace d offEig offOrder)
+    (pca_outputs workspace d k loadings explained eigenvalues)
+    (pca_scores samples n d k means loadings scores)))
