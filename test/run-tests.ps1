@@ -448,6 +448,64 @@ try {
     if (Test-Path $demoTemp) { Remove-Item $demoTemp -Recurse -Force }
 }
 
+# 14. Demo: AXIOM MLP library project + VB.NET training/inference demo on bezdekIris.csv.
+$mlpProj = Join-Path $demoDir "MlpAxiom\MlpDemo.axproj"
+$vbMlpDir = Join-Path $demoDir "VbMlpDemo"
+$vbMlpProj = Join-Path $vbMlpDir "VbMlpDemo.vbproj"
+$mlpTemp = Join-Path $here "tmp_mlp_dotnet"
+
+try {
+    if (Test-Path $mlpTemp) { Remove-Item $mlpTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $mlpTemp -Force | Out-Null
+
+    $r = Invoke-Axc @("build", $mlpProj, "--diags=json")
+    Check "MLP axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "MLP axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "MLP axproj sources" ((@($j.sources) -join ",") -eq "mlp.axm")
+    Check "MLP axproj dll/lib/ir/interop exist" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    $mlpExports = @($j.exports | ForEach-Object { $_.name })
+    Check "MLP exports three APIs" (@($mlpExports).Count -eq 3 -and ($mlpExports -contains "mlp_init") -and ($mlpExports -contains "mlp_train_epoch") -and ($mlpExports -contains "mlp_predict_proba"))
+
+    $mlpInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "MLP interop training API" ($mlpInteropText -like "*Public Function mlp_train_epoch(*w1 As Double()*ws As Double()) As Double*")
+    Check "MLP interop inference API" ($mlpInteropText -like "*Public Sub mlp_predict_proba(*probs As Double()*")
+
+    if (Test-Path (Join-Path $vbMlpDir "bin")) { Remove-Item (Join-Path $vbMlpDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbMlpDir "obj")) { Remove-Item (Join-Path $vbMlpDir "obj") -Recurse -Force }
+
+    $dotnetExe = (Get-Command dotnet).Source
+    $mlpBuild = Invoke-Cmd $dotnetExe @("build", $vbMlpProj, "-v", "minimal", "--nologo", "-m:1") $here $mlpTemp
+    Check "VB MLP demo builds" ($mlpBuild.ExitCode -eq 0)
+    if ($mlpBuild.ExitCode -ne 0) {
+        Write-Host $mlpBuild.StdOut
+        Write-Host $mlpBuild.StdErr
+    } else {
+        $mlpExe = Join-Path $vbMlpDir "bin\Debug\net10.0\VbMlpDemo.exe"
+        Check "VB MLP demo exe exists" (Test-Path $mlpExe)
+        if (Test-Path $mlpExe) {
+            $mlpRun = Invoke-Cmd $mlpExe @() $vbMlpDir $mlpTemp
+            Check "VB MLP demo exits 0" ($mlpRun.ExitCode -eq 0)
+            $mlpOut = $mlpRun.StdOut
+            Check "VB MLP demo split" ($mlpOut -like "*Split: train=120, test=30*")
+            Check "VB MLP demo check summary" ($mlpOut -like "*MLP demo checks: 7, failures: 0*")
+            Check "VB MLP demo predicts classes" ($mlpOut -like "*Iris-setosa*" -and $mlpOut -like "*Iris-versicolor*" -and $mlpOut -like "*Iris-virginica*")
+            if ($mlpOut -match 'Test accuracy:\s+([0-9.]+)\s*%') {
+                Check "VB MLP test accuracy >= 90%" ([double]$Matches[1] -ge 90.0)
+            } else {
+                Check "VB MLP test accuracy parsed" $false
+            }
+            if ($mlpOut -match 'Train accuracy:\s+([0-9.]+)\s*%') {
+                Check "VB MLP train accuracy >= 90%" ([double]$Matches[1] -ge 90.0)
+            } else {
+                Check "VB MLP train accuracy parsed" $false
+            }
+        }
+    }
+} finally {
+    if (Test-Path $mlpTemp) { Remove-Item $mlpTemp -Recurse -Force }
+}
+
 Write-Host ("checks: " + $script:checks + ", failures: " + $script:failures)
 if ($script:failures -gt 0) {
     exit 1

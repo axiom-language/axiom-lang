@@ -719,6 +719,19 @@ End Function
   dotnet build demo/VbPcaDemo/VbPcaDemo.vbproj
   demo/VbPcaDemo/bin/Debug/net10.0/VbPcaDemo.exe
   ```
+### 9.6 Demo: MLP (Multi-Layer Perceptron) Training and Inference
+- `demo/MlpAxiom/MlpDemo.axproj` + `demo/MlpAxiom/mlp.axm`: AXIOM library implementing a fully connected classifier `d → h (ReLU) → classes (softmax)` with deterministic LCG weight initialization, online SGD with softmax cross-entropy gradient, and probability inference. Softmax `exp` and cross-entropy `log` are implemented in AXIOM (range-reduced Taylor series) so the library needs no external math runtime. Exported APIs:
+  - `mlp_init(w1, b1, w2, b2, d, h, classes, seed) -> Unit` (Xavier-like `[-0.7, 0.7)` LCG initialization, zero biases);
+  - `mlp_train_epoch(samples, targets, n, d, h, classes, w1, b1, w2, b2, lr, workspace) -> F64` (one online SGD pass, returns mean cross-entropy loss);
+  - `mlp_predict_proba(samples, n, d, h, classes, w1, b1, w2, b2, probs, workspace) -> Unit` (softmax probabilities `n × classes`).
+  Arrays are caller-allocated flat `(Arr F64)` buffers; `workspace` requires at least `2*h + 2*classes + 2` values (`a1`, logits, probabilities, hidden deltas, max logit, sumExp).
+- `demo/VbMlpDemo/VbMlpDemo.vbproj` + `Program.vb`: VB.NET consumer using the generated `MlpDemoInterop.vb` / `MlpDemo.dll`; reads `demo/bezdekIris.csv`, performs a deterministic stratified 80/20 split (120 train / 30 test), shuffles training rows per epoch, trains a `4 → 10 (ReLU) → 3 (softmax)` MLP for 300 epochs (`lr = 0.05`) through `mlp_train_epoch`, runs inference through `mlp_predict_proba`, prints loss progress, train/test accuracy, test confusion matrix and softmax probability examples, and asserts finite decreasing loss, ≥90% train/test accuracy, valid probabilities summing to 1, and the expected split sizes. Reference run: test accuracy 96.67% (29/30), train accuracy 95.00%.
+- Build/run:
+  ```bash
+  axc build demo/MlpAxiom/MlpDemo.axproj
+  dotnet build demo/VbMlpDemo/VbMlpDemo.vbproj
+  demo/VbMlpDemo/bin/Debug/net10.0/VbMlpDemo.exe
+  ```
 ---
 ## 10. Compiler Implementation Roadmap
 | Stage | Content | Deliverable |

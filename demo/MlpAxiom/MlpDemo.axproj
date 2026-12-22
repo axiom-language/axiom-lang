@@ -1,0 +1,24 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "MlpDemo",
+  "version": "1.0.0",
+  "description": "MLP (4-h-ReLU-softmax-3) implementation in AXIOM: deterministic init, SGD cross-entropy training epoch and probability inference.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "MlpDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.Mlp",
+  "interopModule": "MlpDemoInterop",
+  "interopFile": "bin/MlpDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "mlp_init",
+    "mlp_train_epoch",
+    "mlp_predict_proba"
+  ]
+}
