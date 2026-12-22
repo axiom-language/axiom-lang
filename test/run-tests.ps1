@@ -341,6 +341,50 @@ try {
     if (Test-Path $tmpSimdDir) { Remove-Item $tmpSimdDir -Recurse -Force }
 }
 
+# 10c. Standard library conformance fixture (prelude, coll, math, str, io, test, rand, algo).
+$stdlibFeatures = Join-Path $here "Valid\stdlib_features.axm"
+$tmpStdDir = Join-Path $here "tmp_stdlib"
+if (Test-Path $tmpStdDir) { Remove-Item $tmpStdDir -Recurse -Force }
+New-Item -ItemType Directory -Path $tmpStdDir -Force | Out-Null
+try {
+    $r = Invoke-Axc @("--ir", $stdlibFeatures)
+    Check "stdlib ir exit 0" ($r.ExitCode -eq 0)
+    Check "stdlib ir declares runtime helpers" ($r.StdOut -like '*@axm_vec_new*' -and $r.StdOut -like '*@axm_map_new*' -and $r.StdOut -like '*@axm_dijkstra*')
+
+    $stdlibExe = Join-Path $tmpStdDir "stdlib_features.exe"
+    $stdlibIr = Join-Path $tmpStdDir "stdlib_features.ll"
+    $r = Invoke-Axc @("run", $stdlibFeatures, "--out", $stdlibExe, "--ir-out", $stdlibIr)
+    Check "stdlib run exit 0" ($r.ExitCode -eq 0)
+    $expectedStdlib = @(
+        "6", "24", "31", "3", "9", "true", "false", "{2 2 3 1 7 1}", "[2 3 5 7 11 13]", "15",
+        "12", "14", "144", "2.0", "3.0", "2.0", "4.0", "-2.0", "true", "Lt", "Lt", "256", "8.0", "7", "3",
+        "2 + 3 = 5", "a,b,c", "x", "-42", "None", "15", "97", "a", "[h i]", "true", "true",
+        "(Some 2)", "(Some b)", "bcd", "abcd",
+        "5", "15", "120", "[0 1 3 6 10 15]", "[2 4 6 8 10]", "[3 4 5]", "15", "3", "3",
+        "(Some 4)", "(Some 3)", "false", "(Some 1)", "(Some 5)", "[1 2 3]", "[2 3 4]",
+        "[1 2 3 4 5 6]", "[1 2 3]", "[1 1 2 2]", "[(1 a) (2 b)]", "[(0 x) (1 y)]",
+        "{0 [2 4] 1 [1 3]}", "2", "3", "true", "[1 2 3]", "[3 2 1]", "[1 2 3 4]",
+        "[1 2 3]", "(Some 3)", "[2]", "[2]", "0",
+        "{1 a 2 b 3 c}", "[1 2 3]", "[a b c]", "{2 B 3 c}", "true", "None",
+        "#{1 2 3}", "#{1 3}", "7", "a", "(Some 1)", "2",
+        "[[19 22] [43 50]]", "[[1 4] [2 5] [3 6]]", "[[1.0 0.0] [0.0 1.0]]", "[[7 7 7] [7 7 7]]",
+        "1546998764402558742", "0.3789802506626686", "[4 1 3 2]",
+        "true", "false", "0", "2", "2", "2", "1", "1", "14", "5",
+        "[0 1 1 -1]", "[0 1 2]", "[(Some 0) (Some 1) (Some 3) None]", "(Some [0 1 2 3])", "[[0] [1] [2] [3]]"
+    )
+    $actualStdlib = (($r.StdOut -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }) -join "`n"
+    Check "stdlib run output sequence" ($actualStdlib -eq ($expectedStdlib -join "`n"))
+
+    $stdlibBad = Join-Path $tmpStdDir "bad_rat.axm"
+    [System.IO.File]::WriteAllText($stdlibBad, "(use io [println])`n(println (toRat 1))`n")
+    $r = Invoke-Axc @("build", $stdlibBad, "--out", (Join-Path $tmpStdDir "bad_rat.exe"), "--ir-out", (Join-Path $tmpStdDir "bad_rat.ll"), "--diags=json")
+    Check "stdlib Rat unsupported exit 1" ($r.ExitCode -eq 1)
+    $j = Convert-Json $r.StdOut
+    Check "stdlib Rat unsupported reports G0001" ((Get-Codes $j) -contains "G0001")
+} finally {
+    if (Test-Path $tmpStdDir) { Remove-Item $tmpStdDir -Recurse -Force }
+}
+
 # 10b. safe mode placeholder.
 $r = Invoke-Axc @("--safe", $fact)
 Check "safe exit 1 (M6 pending)" ($r.ExitCode -eq 1)
