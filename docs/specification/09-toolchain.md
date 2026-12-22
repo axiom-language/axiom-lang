@@ -188,3 +188,26 @@ The `axiom-bcl` repository submodule (`bcl/`) hosts AXIOM-language BCL projects 
   dotnet build demo/VbDataFrameDemo/VbDataFrameDemo.vbproj
   demo/VbDataFrameDemo/bin/Debug/net10.0/VbDataFrameDemo.exe
   ```
+
+### 9.11 AXIOM BCL — Statistics (t-test and FDR)
+`bcl/src/Stats/Stats.axproj` (`Axiom.BCL.Stats`, `outputType: "staticLibrary"`) provides statistical hypothesis testing built entirely in AXIOM on top of the DataFrame/CSV BCL (`references: ["../DataFrame/DataFrame.axproj"]`, transitively exposing DataFrame and CSV exports).
+
+- **Descriptive statistics**: `stats_mean`, `stats_variance` (sample variance with n-1 denominator), `stats_sd`.
+- **Special functions**: `stats_lgamma` (Lanczos log-gamma), `stats_betacf` (continued fraction), `stats_betai` (regularized incomplete beta).
+- **Student's t distribution p-values**: `stats_t_pvalue_two_sided(t, df)` via `I_{df/(df+t^2)}(df/2, 1/2)`; `stats_t_pvalue_one_sided(t, df)` (upper tail).
+- **t-tests** returning `(Tuple F64 F64 F64)` = (t statistic, two-sided p-value, degrees of freedom):
+  - `stats_t_test_one_sample(xs, mu0)`
+  - `stats_t_test_student(a, b)` (pooled / equal variance)
+  - `stats_t_test_welch(a, b)` (unequal variance, Welch–Satterthwaite df)
+  - `stats_t_test_ind(a, b, equal_var)`
+  - `stats_t_test_paired(a, b)` (paired differences)
+- **FDR**: `stats_fdr_bh(pvalues) -> (Vec F64)` Benjamini-Hochberg adjusted p-values: sort by p (ties by original index), raw `p*m/rank` capped at 1, backward cumulative minimum, returned in the original input order.
+- **DataFrame/CSV helpers**: `stats_t_test_df_groups(df, value_col, group_col, group_a, group_b, equal_var)` filters two groups from a DataFrame and runs the t-test; `stats_t_test_csv_groups(path, ...)` loads the CSV through `df_from_csv` first. Invalid/too-small samples, malformed numeric cells, missing columns/empty groups trap deterministically.
+- **Demo/test**: `demo/StatsAxiom/StatsDemo.axproj` references the Stats BCL and uses the existing DataFrame/CSV APIs to read `demo/bezdekIris.csv`; `demo/VbStatsDemo/VbStatsDemo.vbproj` verifies Student/Welch/paired/one-sample t statistics, p-values and 12-test BH FDR results against reference values, plus explicit BH ordering/monotonic-correction checks.
+- **Build/run**:
+  ```bash
+  axc build bcl/src/Stats/Stats.axproj
+  axc build demo/StatsAxiom/StatsDemo.axproj
+  dotnet build demo/VbStatsDemo/VbStatsDemo.vbproj
+  demo/VbStatsDemo/bin/Debug/net10.0/VbStatsDemo.exe
+  ```
