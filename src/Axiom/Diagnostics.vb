@@ -268,6 +268,12 @@ Namespace Syntax
         Public Const IRTypeMismatch As String = "G0003"
         Public Const IRCompileFailure As String = "G0004"
         Public Const LLVMCompileFailure As String = "G0005"
+
+        ' Project (.axproj) diagnostics
+        Public Const ProjectJsonInvalid As String = "J0001"
+        Public Const ProjectMetadataInvalid As String = "J0002"
+        Public Const ProjectNoSources As String = "J0003"
+        Public Const ProjectIoFailure As String = "J0004"
     End Module
 
 End Namespace

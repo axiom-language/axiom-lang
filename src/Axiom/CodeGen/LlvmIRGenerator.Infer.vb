@@ -33,55 +33,95 @@ Namespace CodeGen
     Friend Partial Class LlvmIRGenerator
 
         Private ReadOnly _program As ProgramNode
+        Private ReadOnly _unitList As IList(Of KeyValuePair(Of String, ProgramNode))
         Private ReadOnly _bag As DiagnosticBag
         Private ReadOnly _moduleName As String
         Private ReadOnly _sourceFileName As String
+        Private ReadOnly _moduleKind As AxiomModuleKind
+        Private ReadOnly _exportFilter As List(Of String)
 
         Private _module As IRModule
         Private ReadOnly _forms As New List(Of AstNode)()
+        Private ReadOnly _formFiles As New Dictionary(Of AstNode, String)()
+        Private _currentFileName As String = String.Empty
         Private ReadOnly _functions As New Dictionary(Of String, FunctionSignature)(StringComparer.Ordinal)
         Private ReadOnly _globals As New Dictionary(Of String, GlobalBinding)(StringComparer.Ordinal)
+        Private ReadOnly _exports As New List(Of FunctionSignature)()
+        Private ReadOnly _functionObjects As New Dictionary(Of String, IRFunction)(StringComparer.Ordinal)
+        Private _libraryInitObject As IRFunction
+        Public Property ExportedFunctions As IReadOnlyList(Of AxiomApiFunction)
         Private ReadOnly _exprTypes As New Dictionary(Of ExprNode, AxType)()
         Private ReadOnly _inferLoopStack As New Stack(Of List(Of AxType))()
 
         Private _stringGlobals As Dictionary(Of String, String)
         Private _stringCounter As Integer
         Private _runtimeReady As Boolean
+        Private _libraryInitedGlobal As String = "axm_library_inited"
 
         Private Const RtPrintStr As String = "axm_rt_print_str"
         Private Const RtPrintU64 As String = "axm_rt_print_u64"
         Private Const RtPrintI64 As String = "axm_rt_print_i64"
         Private Const RtPrintBool As String = "axm_rt_print_bool"
         Private Const RtReadInt As String = "axm_rt_read_int"
+        Private Const LibraryInitFunction As String = "axm_library_init"
 
         Public Sub New(program As ProgramNode, bag As DiagnosticBag, Optional moduleName As String = "axiom_module", Optional sourceFileName As String = Nothing)
-            Me._program = program
+            Me.New(New List(Of KeyValuePair(Of String, ProgramNode)) From {
+                New KeyValuePair(Of String, ProgramNode)(If(String.IsNullOrWhiteSpace(sourceFileName), moduleName, sourceFileName), program)
+            }, bag, moduleName, AxiomModuleKind.Executable, Nothing)
+        End Sub
+
+        Public Sub New(units As IList(Of KeyValuePair(Of String, ProgramNode)), bag As DiagnosticBag, moduleName As String, moduleKind As AxiomModuleKind, Optional exportNames As IEnumerable(Of String) = Nothing)
+            Me._unitList = units
+            Me._program = If(units IsNot Nothing AndAlso units.Count > 0, units(0).Value, Nothing)
             Me._bag = bag
             Me._moduleName = If(String.IsNullOrWhiteSpace(moduleName), "axiom_module", moduleName)
-            Me._sourceFileName = If(String.IsNullOrWhiteSpace(sourceFileName), Me._moduleName, sourceFileName)
+            Me._sourceFileName = If(units IsNot Nothing AndAlso units.Count > 0, units(0).Key, Me._moduleName)
+            Me._moduleKind = moduleKind
+            Me._currentFileName = Me._sourceFileName
+            If exportNames IsNot Nothing Then
+                Me._exportFilter = exportNames.ToList()
+            End If
         End Sub
 
         Friend Function Generate() As IRModule
-            FlattenForms(_program.Forms)
+            FlattenUnits()
             CollectDefinitions()
             InferAll()
             EmitModule()
             Return _module
         End Function
 
-        Private Sub FlattenForms(forms As IEnumerable(Of AstNode))
+        Private Sub FlattenUnits()
+            If _unitList Is Nothing Then Return
+            For Each unit In _unitList
+                Dim fileName = If(String.IsNullOrWhiteSpace(unit.Key), _moduleName, unit.Key)
+                _currentFileName = fileName
+                FlattenForms(unit.Value.Forms, fileName)
+            Next
+        End Sub
+
+        Private Sub FlattenForms(forms As IEnumerable(Of AstNode), fileName As String)
             For Each form In forms
                 Dim modDecl = TryCast(form, ModuleDeclaration)
                 If modDecl IsNot Nothing Then
-                    FlattenForms(modDecl.Forms)
+                    FlattenForms(modDecl.Forms, fileName)
                 Else
                     _forms.Add(form)
+                    _formFiles(form) = fileName
                 End If
             Next
         End Sub
 
+        Private Function FormFile(form As AstNode) As String
+            Dim fileName As String = Nothing
+            If form IsNot Nothing AndAlso _formFiles.TryGetValue(form, fileName) Then Return fileName
+            Return _currentFileName
+        End Function
+
         Private Sub CollectDefinitions()
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim defn = TryCast(form, DefnDeclaration)
                 If defn IsNot Nothing Then
                     If _functions.ContainsKey(defn.Name) Then
@@ -105,6 +145,7 @@ Namespace CodeGen
             Next
 
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim defDecl = TryCast(form, DefDeclaration)
                 If defDecl IsNot Nothing Then
                     If _globals.ContainsKey(defDecl.Name) OrElse _functions.ContainsKey(defDecl.Name) Then
@@ -122,13 +163,85 @@ Namespace CodeGen
             Next
 
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 If TypeOf form Is DataDeclaration Then
                     Fail(form.Span, DiagnosticCodes.IRUnsupported,
                          "data declarations (algebraic data types) are not supported by the LLVM backend yet",
                          "the current LLVM backend supports Int, Bool, F64, Str, functions, def, let, if/when/cond, and/or, loop/recur, while, for over range, println/print, read_int and arithmetic")
                 End If
             Next
+
+            If _moduleKind = AxiomModuleKind.Library Then
+                _exports.Clear()
+                If _exportFilter Is Nothing OrElse _exportFilter.Count = 0 Then
+                    For Each form In _forms
+                        _currentFileName = FormFile(form)
+                        Dim d = TryCast(form, DefnDeclaration)
+                        If d IsNot Nothing Then _exports.Add(_functions(d.Name))
+                    Next
+                Else
+                    Dim seen As New HashSet(Of String)(StringComparer.Ordinal)
+                    For Each exportName In _exportFilter
+                        If Not seen.Add(exportName) Then Continue For
+                        Dim sig As FunctionSignature = Nothing
+                        If Not _functions.TryGetValue(exportName, sig) Then
+                            Dim span As SourceSpan = DummySpan()
+                            If _forms.Count > 0 Then
+                                span = _forms(0).Span
+                                _currentFileName = FormFile(_forms(0))
+                            End If
+                            Fail(span, DiagnosticCodes.IRUndefinedName,
+                                 "exported API function '" & exportName & "' is not defined by a top-level defn",
+                                 "list top-level AXIOM defn names in the axproj 'exports' array, or omit exports to export all functions")
+                        End If
+                        _exports.Add(sig)
+                    Next
+                End If
+                For Each sig In _exports
+                    sig.IsExported = True
+                Next
+                BuildExportedFunctions()
+            End If
         End Sub
+
+        Private Function DummySpan() As SourceSpan
+            Dim pos As New SourcePosition(1, 1, 0)
+            Return New SourceSpan(pos, pos)
+        End Function
+
+        Private Sub BuildExportedFunctions()
+            Dim list As New List(Of AxiomApiFunction)()
+            For Each sig In _exports
+                Dim pars As New List(Of AxiomApiParameter)()
+                For i As Integer = 0 To sig.ParameterTypes.Count - 1
+                    Dim pName = If(i < sig.Declaration.Parameters.Count, sig.Declaration.Parameters(i).Name, "arg" & i.ToString())
+                    pars.Add(New AxiomApiParameter(pName, ToApiType(sig.ParameterTypes(i))))
+                Next
+                list.Add(New AxiomApiFunction(sig.Name, sig.IRName, ToApiType(sig.ReturnType), pars))
+            Next
+            Me.ExportedFunctions = list.AsReadOnly()
+        End Sub
+
+        Private Function ToApiType(t As AxType) As AxiomApiType
+            If t.IsUnit Then Return AxiomApiType.Void
+            Select Case t.Kind
+                Case AxKind.Bool
+                    Return AxiomApiType.Boolean
+                Case AxKind.Str
+                    Return AxiomApiType.Utf8String
+                Case AxKind.IntValue
+                    Select Case t.IRType.BitWidth
+                        Case 64 : Return AxiomApiType.Int64
+                        Case 32 : Return AxiomApiType.Int32
+                        Case 16 : Return AxiomApiType.Int16
+                        Case 8 : Return AxiomApiType.Int8
+                    End Select
+                Case AxKind.Float
+                    If t.IRType.Kind = IRTypeKind.Float32 Then Return AxiomApiType.Float32
+                    Return AxiomApiType.Float64
+            End Select
+            Return AxiomApiType.Int64
+        End Function
 
         Private Function MangleGlobal(prefix As String, name As String) As String
             Dim sb As New System.Text.StringBuilder(prefix)
@@ -187,10 +300,12 @@ Namespace CodeGen
 
         Private Sub InferAll()
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim defn = TryCast(form, DefnDeclaration)
                 If defn IsNot Nothing Then InferFunctionBody(defn)
             Next
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim defDecl = TryCast(form, DefDeclaration)
                 If defDecl IsNot Nothing Then
                     Dim g = _globals(defDecl.Name)
@@ -199,6 +314,7 @@ Namespace CodeGen
                 End If
             Next
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim expr = TryCast(form, ExprNode)
                 If expr IsNot Nothing Then
                     InferExpr(expr, New InferScope(Nothing))
@@ -735,7 +851,7 @@ Namespace CodeGen
         End Sub
 
         Private Sub Fail(span As SourceSpan, code As String, message As String, Optional hint As String = Nothing)
-            Throw New AxiomCompileException(code, span, message, hint)
+            Throw New AxiomCompileException(code, span, message, hint, _currentFileName)
         End Sub
 
     End Class

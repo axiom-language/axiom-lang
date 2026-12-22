@@ -28,17 +28,40 @@ Namespace CodeGen
 
             EnsureRuntime()
 
+            If _moduleKind = AxiomModuleKind.Library Then
+                _module.AddGlobal(New IRGlobalVariable(_libraryInitedGlobal, IRType.I1, IRConstant.Bool(False), isConstant:=False, linkage:=IRLinkage.Internal))
+            End If
+
             For Each g In _globals.Values
                 Dim init = ZeroConstant(g.ValueType.IRType)
                 _module.AddGlobal(New IRGlobalVariable(g.IRName, g.ValueType.IRType, init, isConstant:=False, linkage:=IRLinkage.Internal))
             Next
 
+            If _moduleKind = AxiomModuleKind.Library Then
+                _libraryInitObject = New IRFunction(LibraryInitFunction, IRType.Void, New List(Of IRParameter)(), isDeclaration:=True) With {
+                    .Linkage = IRLinkage.Internal
+                }
+                _module.AddFunction(_libraryInitObject)
+            End If
+
+            ' Add all user function symbols up front so forward/mutual recursion resolves in one module.
             For Each form In _forms
+                _currentFileName = FormFile(form)
                 Dim defn = TryCast(form, DefnDeclaration)
-                If defn IsNot Nothing Then EmitFunction(defn)
+                If defn IsNot Nothing Then CreateFunctionObject(defn)
             Next
 
-            EmitEntryFunction()
+            For Each form In _forms
+                _currentFileName = FormFile(form)
+                Dim defn = TryCast(form, DefnDeclaration)
+                If defn IsNot Nothing Then PopulateFunction(defn)
+            Next
+
+            If _moduleKind = AxiomModuleKind.Library Then
+                EmitLibraryInitFunction()
+            Else
+                EmitEntryFunction()
+            End If
         End Sub
 
         Private Function ZeroConstant(t As IRType) As IRConstant
@@ -71,16 +94,24 @@ Namespace CodeGen
             Return ctx
         End Function
 
-        Private Sub EmitFunction(defn As DefnDeclaration)
+        Private Sub CreateFunctionObject(defn As DefnDeclaration)
             Dim sig = _functions(defn.Name)
             Dim params As New List(Of IRParameter)()
             For i As Integer = 0 To sig.ParameterTypes.Count - 1
                 params.Add(New IRParameter("p" & i.ToString(CultureInfo.InvariantCulture), sig.ParameterTypes(i).IRType))
             Next
-            Dim fn As New IRFunction(sig.IRName, sig.ReturnType.IRType, params, isDeclaration:=False) With {
-                .Linkage = IRLinkage.Internal
+            Dim linkage = If(_moduleKind = AxiomModuleKind.Library AndAlso sig.IsExported, IRLinkage.DLLExport, IRLinkage.Internal)
+            Dim fn As New IRFunction(sig.IRName, sig.ReturnType.IRType, params, isDeclaration:=True) With {
+                .Linkage = linkage
             }
             _module.AddFunction(fn)
+            _functionObjects(sig.Name) = fn
+        End Sub
+
+        Private Sub PopulateFunction(defn As DefnDeclaration)
+            Dim sig = _functions(defn.Name)
+            Dim fn = _functionObjects(sig.Name)
+            fn.IsDeclaration = False
             Dim entry = fn.AddBlock("entry")
             Dim ctx As New FunctionContext(fn, entry)
             ctx.CurrentBlock = entry
@@ -93,6 +124,10 @@ Namespace CodeGen
                 EmitStore(ctx, slot, pt.IRType, New IRRegister("p" & i.ToString(CultureInfo.InvariantCulture), pt.IRType))
                 ctx.AddVariable(defn.Parameters(i).Name, pt, slot)
             Next
+
+            If _moduleKind = AxiomModuleKind.Library AndAlso sig.IsExported Then
+                EmitCall(ctx, IRType.Void, New IRGlobalRef(LibraryInitFunction), New List(Of IRValue)())
+            End If
 
             Dim bodyValue = EmitExprList(ctx, defn.Body)
             If Not ctx.BlockTerminated Then
@@ -107,6 +142,42 @@ Namespace CodeGen
             ctx.PopScope()
         End Sub
 
+        Private Sub EmitLibraryInitFunction()
+            Dim fn = _libraryInitObject
+            fn.IsDeclaration = False
+            Dim entry = fn.AddBlock("entry")
+            Dim ctx As New FunctionContext(fn, entry)
+            ctx.CurrentBlock = entry
+            ctx.BlockTerminated = False
+
+            Dim runBlock = NewBlock(ctx, "init_run")
+            Dim doneBlock = NewBlock(ctx, "init_done")
+            Dim inited = EmitLoad(ctx, New IRGlobalRef(_libraryInitedGlobal), IRType.I1)
+            EmitCondBr(ctx, inited, doneBlock.Label, runBlock.Label)
+
+            SwitchBlock(ctx, runBlock)
+            EmitStore(ctx, New IRGlobalRef(_libraryInitedGlobal), IRType.I1, IRConstant.Bool(True))
+            For Each form In _forms
+                If ctx.BlockTerminated Then Exit For
+                _currentFileName = FormFile(form)
+                Dim defDecl = TryCast(form, DefDeclaration)
+                If defDecl IsNot Nothing Then
+                    Dim g = _globals(defDecl.Name)
+                    Dim value = EmitExpr(ctx, defDecl.Value)
+                    If Not ctx.BlockTerminated Then
+                        EmitStore(ctx, New IRGlobalRef(g.IRName), g.ValueType.IRType, value)
+                    End If
+                Else
+                    Dim expr = TryCast(form, ExprNode)
+                    If expr IsNot Nothing Then EmitExpr(ctx, expr)
+                End If
+            Next
+            If Not ctx.BlockTerminated Then EmitBr(ctx, doneBlock.Label)
+
+            SwitchBlock(ctx, doneBlock)
+            EmitRetVoid(ctx)
+        End Sub
+
         Private Sub EmitEntryFunction()
             Dim fn As New IRFunction("main", IRType.I32, New List(Of IRParameter)(), isDeclaration:=False)
             _module.AddFunction(fn)
@@ -117,6 +188,7 @@ Namespace CodeGen
 
             For Each form In _forms
                 If ctx.BlockTerminated Then Exit For
+                _currentFileName = FormFile(form)
                 Dim defDecl = TryCast(form, DefDeclaration)
                 If defDecl IsNot Nothing Then
                     Dim g = _globals(defDecl.Name)

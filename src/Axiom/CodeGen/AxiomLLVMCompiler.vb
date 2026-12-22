@@ -5,6 +5,7 @@ Option Infer On
 Imports System
 Imports System.Collections.Generic
 Imports System.IO
+Imports System.Linq
 Imports System.Text
 Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM
 Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM.IR
@@ -21,24 +22,56 @@ Namespace CodeGen
 
         ''' <summary>Parse AXIOM source and lower the AST to the managed LLVM IR object model.</summary>
         Public Shared Function EmitIR(source As String, fileName As String, Optional moduleName As String = "axiom_module") As AxiomIrResult
-            Dim parsed = AxiomParser.Parse(source, fileName)
-            If parsed.HasErrors Then
-                Return New AxiomIrResult(False, parsed.Program, parsed.Diagnostics, Nothing, Nothing)
+            Return EmitIR(New AxiomSourceUnit() {New AxiomSourceUnit(fileName, source)}, fileName, moduleName, AxiomModuleKind.Executable, Nothing)
+        End Function
+
+        ''' <summary>
+        ''' Parse multiple AXIOM source files into one program and lower them to one LLVM IR module.
+        ''' In library mode all top-level defn functions (or the export filter) are exported with C ABI.
+        ''' </summary>
+        Public Shared Function EmitIR(units As IEnumerable(Of AxiomSourceUnit), fallbackFileName As String, Optional moduleName As String = "axiom_module",
+                                      Optional moduleKind As AxiomModuleKind = AxiomModuleKind.Executable,
+                                      Optional exportNames As IEnumerable(Of String) = Nothing) As AxiomIrResult
+            Dim unitList = If(units, Enumerable.Empty(Of AxiomSourceUnit)()).ToList()
+            If unitList.Count = 0 Then
+                Dim pos As New SourcePosition(1, 1, 0)
+                Dim diag As New AxiomDiagnostic(fallbackFileName, DiagnosticCodes.IRCompileFailure, "error", New SourceSpan(pos, pos),
+                                                 "no AXIOM source files were supplied to the LLVM backend", "add at least one .axm source file")
+                Return New AxiomIrResult(False, Nothing, New List(Of AxiomDiagnostic)() From {diag}, Nothing, Nothing)
             End If
 
-            Dim bag As New DiagnosticBag(fileName)
+            Dim parsedUnits As New List(Of KeyValuePair(Of String, ProgramNode))()
+            Dim parseDiagnostics As New List(Of AxiomDiagnostic)()
+            Dim parseFailed As Boolean = False
+            For Each unit In unitList
+                Dim fileName = If(String.IsNullOrWhiteSpace(unit.FileName), fallbackFileName, unit.FileName)
+                Dim parsed = AxiomParser.Parse(unit.SourceText, fileName)
+                If parsed.HasErrors Then parseFailed = True
+                parseDiagnostics.AddRange(parsed.Diagnostics)
+                parsedUnits.Add(New KeyValuePair(Of String, ProgramNode)(fileName, parsed.Program))
+            Next
+
+            Dim firstProgram = parsedUnits(0).Value
+            If parseFailed Then
+                Return New AxiomIrResult(False, firstProgram, parseDiagnostics, Nothing, Nothing)
+            End If
+
+            Dim firstFile = parsedUnits(0).Key
+            Dim bag As New DiagnosticBag(firstFile)
             Try
-                Dim generator As New LlvmIRGenerator(parsed.Program, bag, moduleName, fileName)
+                Dim generator As New LlvmIRGenerator(parsedUnits, bag, moduleName, moduleKind, exportNames)
                 Dim irModule = generator.Generate()
                 Dim irText = irModule.ToString()
-                Return New AxiomIrResult(True, parsed.Program, Combine(parsed.Diagnostics, bag.Items), irModule, irText)
+                Return New AxiomIrResult(True, firstProgram, Combine(parseDiagnostics, bag.Items), irModule, irText, generator.ExportedFunctions)
             Catch ex As AxiomCompileException
-                bag.AddError(ex.Code, ex.Span, ex.Message, ex.Hint)
-                Return New AxiomIrResult(False, parsed.Program, Combine(parsed.Diagnostics, bag.Items), Nothing, Nothing)
+                Dim fileForDiag = If(String.IsNullOrWhiteSpace(ex.FileName), firstFile, ex.FileName)
+                Dim exBag As New DiagnosticBag(fileForDiag)
+                exBag.AddError(ex.Code, ex.Span, ex.Message, ex.Hint)
+                Return New AxiomIrResult(False, firstProgram, Combine(parseDiagnostics, exBag.Items), Nothing, Nothing)
             Catch ex As Exception
                 bag.AddError(DiagnosticCodes.IRCompileFailure, DummySpan(), "LLVM IR generation failed: " & ex.Message,
                              "this is an internal LLVM backend error; inspect --ast output and report the unsupported construct")
-                Return New AxiomIrResult(False, parsed.Program, Combine(parsed.Diagnostics, bag.Items), Nothing, Nothing)
+                Return New AxiomIrResult(False, firstProgram, Combine(parseDiagnostics, bag.Items), Nothing, Nothing)
             End Try
         End Function
 

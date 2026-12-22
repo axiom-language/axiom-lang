@@ -4,6 +4,7 @@ Option Infer On
 
 Imports System
 Imports System.Collections.Generic
+Imports System.Linq
 Imports Microsoft.VisualBasic.ApplicationServices.Development.VisualStudio.LLVM.IR
 Imports Axiom.Syntax
 
@@ -127,12 +128,58 @@ Namespace CodeGen
         Public ReadOnly Property Code As String
         Public ReadOnly Property Span As SourceSpan
         Public ReadOnly Property Hint As String
+        Public ReadOnly Property FileName As String
 
-        Public Sub New(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing)
+        Public Sub New(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing, Optional fileName As String = Nothing)
             MyBase.New(message)
             Me.Code = code
             Me.Span = span
             Me.Hint = hint
+            Me.FileName = fileName
+        End Sub
+    End Class
+
+    ''' <summary>Output kind produced by the AXIOM LLVM backend.</summary>
+    Public Enum AxiomModuleKind
+        Executable = 0
+        ''' <summary>Build a native library (DLL + static .lib) exposing top-level defn functions as C ABI APIs.</summary>
+        Library = 1
+    End Enum
+
+    ''' <summary>ABI-level marshaling type used by generated VB.NET interop modules.</summary>
+    Public Enum AxiomApiType
+        Int64
+        Int32
+        Int16
+        Int8
+        Float64
+        Float32
+        [Boolean]
+        Utf8String
+        Void
+    End Enum
+
+    Public NotInheritable Class AxiomApiParameter
+        Public ReadOnly Property Name As String
+        Public ReadOnly Property Type As AxiomApiType
+
+        Public Sub New(name As String, type As AxiomApiType)
+            Me.Name = name
+            Me.Type = type
+        End Sub
+    End Class
+
+    Public NotInheritable Class AxiomApiFunction
+        Public ReadOnly Property Name As String
+        Public ReadOnly Property SymbolName As String
+        Public ReadOnly Property ReturnType As AxiomApiType
+        Public ReadOnly Property Parameters As IReadOnlyList(Of AxiomApiParameter)
+
+        Public Sub New(name As String, symbolName As String, returnType As AxiomApiType, parameters As IEnumerable(Of AxiomApiParameter))
+            Me.Name = name
+            Me.SymbolName = symbolName
+            Me.ReturnType = returnType
+            Me.Parameters = New List(Of AxiomApiParameter)(If(parameters, Enumerable.Empty(Of AxiomApiParameter)())).AsReadOnly()
         End Sub
     End Class
 
@@ -142,6 +189,7 @@ Namespace CodeGen
         Public Property ReturnType As AxType
         Public Property ParameterTypes As New List(Of AxType)()
         Public Property Declaration As DefnDeclaration
+        Public Property IsExported As Boolean
     End Class
 
     Friend NotInheritable Class GlobalBinding
@@ -206,6 +254,17 @@ Namespace CodeGen
         End Function
     End Class
 
+    ''' <summary>One AXIOM source file supplied to the multi-file LLVM backend.</summary>
+    Public NotInheritable Class AxiomSourceUnit
+        Public ReadOnly Property FileName As String
+        Public ReadOnly Property SourceText As String
+
+        Public Sub New(fileName As String, sourceText As String)
+            Me.FileName = fileName
+            Me.SourceText = sourceText
+        End Sub
+    End Class
+
     ''' <summary>Result of parsing + LLVM IR object generation.</summary>
     Public NotInheritable Class AxiomIrResult
         Public ReadOnly Property Success As Boolean
@@ -215,13 +274,16 @@ Namespace CodeGen
         Public ReadOnly Property IRModule As IRModule
         ''' <summary>Textual LLVM IR (Nothing on failure).</summary>
         Public ReadOnly Property IRText As String
+        ''' <summary>Functions exported as C ABI APIs (library mode).</summary>
+        Public ReadOnly Property ExportedFunctions As IReadOnlyList(Of AxiomApiFunction)
 
-        Friend Sub New(success As Boolean, program As ProgramNode, diagnostics As IReadOnlyList(Of AxiomDiagnostic), irModule As IRModule, irText As String)
+        Friend Sub New(success As Boolean, program As ProgramNode, diagnostics As IReadOnlyList(Of AxiomDiagnostic), irModule As IRModule, irText As String, Optional exportedFunctions As IEnumerable(Of AxiomApiFunction) = Nothing)
             Me.Success = success
             Me.Program = program
             Me.Diagnostics = diagnostics
             Me.IRModule = irModule
             Me.IRText = irText
+            Me.ExportedFunctions = If(exportedFunctions Is Nothing, CType(New List(Of AxiomApiFunction)(), IReadOnlyList(Of AxiomApiFunction)), New List(Of AxiomApiFunction)(exportedFunctions).AsReadOnly())
         End Sub
     End Class
 
