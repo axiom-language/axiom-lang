@@ -32,10 +32,12 @@ Namespace CodeGen
 
         Private Shared Function TryParseSimdVectorHead(name As String, ByRef count As Integer, ByRef suffix As String) As Boolean
             suffix = Nothing
-            If String.IsNullOrEmpty(name) OrElse name(0) <> "v"c Then Return False
+            If String.IsNullOrEmpty(name) Then Return False
+            Dim first = name(0)
+            If first <> "v"c AndAlso first <> "V"c Then Return False
             Dim underscore = name.IndexOf("_"c)
             Dim head = If(underscore >= 0, name.Substring(0, underscore), name)
-            Select Case head
+            Select Case head.ToLowerInvariant()
                 Case "v2" : count = 2
                 Case "v4" : count = 4
                 Case "v8" : count = 8
@@ -82,7 +84,7 @@ Namespace CodeGen
             End Select
 
             Dim count As Integer
-            Dim suffix As String
+            Dim suffix As String = String.Empty
             If Not TryParseSimdVectorHead(name, count, suffix) Then Return False
 
             If suffix Is Nothing Then
@@ -265,7 +267,7 @@ Namespace CodeGen
             End Select
 
             Dim count As Integer
-            Dim suffix As String
+            Dim suffix As String = String.Empty
             If Not TryParseSimdVectorHead(name, count, suffix) Then Return False
 
             If suffix Is Nothing Then
@@ -332,7 +334,7 @@ Namespace CodeGen
             Dim args = EvalArgs(ctx, callExpr)
             Dim ptr = EmitGep(ctx, lane.IRType, args(0), args(1))
             Dim reg = NewRegister(ctx, vecType.IRType, "vload")
-            ctx.CurrentBlock.Add(New IRLoadInstruction(vecType.IRType, ptr, SimdLaneAlignment(lane.IRType)))
+            ctx.CurrentBlock.Add(New IRLoadInstruction(vecType.IRType, ptr, SimdLaneAlignment(lane.IRType)) With {.Result = reg})
             Return reg
         End Function
 

@@ -652,9 +652,9 @@ An optional **trap-elimination** analysis: rejects any expression that could pos
 ### 9.3 LLVM Backend (Implemented Subset)
 The current `Axiom.LLVM` backend (in `Axiom.vbproj`, through `VisualStudio.NET5.vbproj`'s LLVM wrapper) parses AXIOM, infers backend types, lowers the AST to `IRModule`/`IRFunction`/`IRInstruction` objects, renders IR text, verifies it via `LLVM-C.dll`, and links an x64 executable with the LLVM toolchain in `C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc\bin` (override with `LLVM_BIN_DIR`/`LLVM_HOME` or `llvmBinDir`).
 Supported today:
-- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Str`, `Unit`, and caller-provided one-dimensional arrays `(Arr T)` / `(Vec T)` (lowered to `ptr`; `T` is a scalar type; `(Arr F64)` is supported in interop APIs as `Double()`).
+- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Str`, `Unit`, caller-provided one-dimensional arrays `(Arr T)` / `(Vec T)` (lowered to `ptr`; `T` is a scalar type; `(Arr F64)` is supported in interop APIs as `Double()`), and fixed-width SIMD vectors `(V2 T)` / `(V4 T)` / `(V8 T)` / `(V16 T)` (lowered to LLVM `<N x T>`; see 9.7).
 - Forms: top-level `defn`, `def`, `use`, `module` (flattened; `use` is ignored), `let`, `if`, `when`, `cond`, `and`/`or` (short-circuit), `loop`/`recur`, `while`, `for` over `(range ...)` (step must be a non-zero integer literal), top-level expressions, and zero-argument `main` entry convention.
-- Expressions/builtins: literals, local/global/function references, direct calls, `+ - *` (same numeric type), `/` (F32/F64 only), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons on Int/F64/Bool, `not`/`xor`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`, `assert!`, array element read `(at arr index)` and write `(set! (at arr index) value)`.
+- Expressions/builtins: literals, local/global/function references, direct calls, `+ - *` (same numeric type, scalar or SIMD vector), `/` (F32/F64 scalar or SIMD vector), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons on Int/F64/Bool, vector comparisons returning masks, `not`/`xor`, `toF64`/`toF32`/`toInt`, `even?`/`odd?`, `sqrt`/`fma`, SIMD constructors/splat/load/store/vsel/reductions, `println`/`print` (Int/Bool/Str), `read_int`, `panic`, `assert!`, array element read `(at arr index)` and write `(set! (at arr index) value)`, and SIMD lane extraction `(at vector literal-index)`.
 - Runtime helpers use only non-varargs C runtime `putchar`/`getchar` and `abort`; no external AXIOM runtime library is required.
 Limitations (reported as structured `G0001`/`G0003` diagnostics):
 - `Int` is not yet arbitrary precision (64-bit native); `Rat`, `F64` printing, `pow`, `sqrt`/transcendentals, and fixed-width overflow traps are not implemented.
@@ -732,6 +732,46 @@ End Function
   dotnet build demo/VbMlpDemo/VbMlpDemo.vbproj
   demo/VbMlpDemo/bin/Debug/net10.0/VbMlpDemo.exe
   ```
+### 9.7 SIMD Vectors (LLVM Backend Extension)
+The LLVM backend implements fixed-width SIMD vectors as LLVM `<N x T>` values so numeric kernels can process 2/4/8/16 lanes per instruction. SIMD is a backend-level extension to the v1.0 library: it introduces **no new syntax** (vector types are ordinary type applications and SIMD operations are prelude calls), so the lexer, parser and canonical formatter are unchanged.
+
+**Vector types**: `(V2 T)`, `(V4 T)`, `(V8 T)`, `(V16 T)` where lane type `T` is one of `F64`, `F32`, `I64`/`U64`, `I32`/`U32`, `I16`/`U16`, `I8`/`U8`, or `Bool` (comparison masks, LLVM `<N x i1>`). Lane types are explicit: mixing scalar and vector operands or different vector types is a compile error (`G0003`); use a splat builtin to broadcast a scalar.
+
+**Prelude builtins (no `use` required)**:
+| Form | Semantics |
+|---|---|
+| `(v2 a b)` `(v4 a b c d)` `(v8 ...)` `(v16 ...)` | Construct a vector from `N` scalar lane values (all same type) |
+| `(v2_splat x)` `(v4_splat x)` `(v8_splat x)` `(v16_splat x)` | Broadcast scalar `x` to all `N` lanes |
+| `(v2_load arr i)` `(v4_load arr i)` `(v8_load arr i)` `(v16_load arr i)` | Load `N` consecutive elements from `(Arr T)`/`(Vec T)` starting at element index `i` (element-aligned vector load; no bounds checks) |
+| `(v2_store arr i v)` `(v4_store arr i v)` `(v8_store arr i v)` `(v16_store arr i v)` | Store vector `v` into `arr[i .. i+N-1]`; returns `Unit` |
+| `+` `-` `*` `/` | Element-wise vector arithmetic with the same rules as scalars (`-` unary allowed; `/` only for F32/F64 lanes) |
+| `neg` `abs` `min` `max` | Element-wise unary/min/max |
+| `(fma a b c)` | Fused multiply-add `a*b+c` (`llvm.fma`), scalar or vector F32/F64 |
+| `(sqrt x)` | IEEE square root (`llvm.sqrt`), scalar or vector F32/F64 |
+| `=` `!=` `<` `<=` `>` `>=` | Exactly two vector operands, element-wise comparison returning mask `(VN Bool)`; F32/F64 use IEEE ordered predicates (NaN makes `< <= > >= =` false and `!=` true) |
+| `(vsel mask a b)` | Lane-wise selection: `mask` lane true selects `a` lane, otherwise `b` lane |
+| `(hsum v)` `(hmax v)` `(hmin v)` | Horizontal reduction to the scalar lane type in lane order `0..N-1` (deterministic left-to-right sequential semantics matching scalar `+`/`min`/`max`) |
+| `(at v i)` | Extract lane `i`; `i` must be an integer literal in `[0, N-1]` (compile error otherwise); works on masks too (`Bool`) |
+| `(toF64 x)` `(toF32 x)` | Explicit lane-wise numeric conversion for scalars or vectors (`F32→F64`, `F64→F32`, integer→float) |
+
+**Limitations and notes**:
+- Vector values are immutable SSA values; `set!` on a vector is a compile error (use `vN_store`).
+- `div`/`mod`, `toInt`, printing vector values, chained vector comparisons, and `(Arr (V... T))` are rejected (`G0001`/`G0003`).
+- Comparisons return masks; combine masks with nested `vsel` (there are no vector logical operators).
+- Exported library APIs cannot expose vector parameters or return values across the C ABI (`G0001`); export `(Arr F64)`/`(Arr F32)` buffers and use `v4_load`/`v4_store` inside the AXIOM function.
+- Loads/stores assume valid element ranges; the backend emits no bounds checks (consistent with existing `Arr` semantics).
+- The backend emits straight IR without optimization passes; LLVM legalizes each vector width to the target (baseline x86-64 SSE2, so `(V4 F64)` lowers to SSE2 register pairs while still executing one vector operation per IR instruction).
+- Example:
+```lisp
+(use io [println])
+(defn dot4 (a (V4 F64)) (b (V4 F64)) -> F64
+  (hsum (* a b)))
+(println (toInt (dot4 (v4 1.0 2.0 3.0 4.0) (v4 5.0 6.0 7.0 8.0))))  ; 70
+; Clamp negative lanes of 4-wide buffers to zero:
+(let ((d (v4_load xs 0))
+      (m (< d (v4_splat 0.0))))
+  (v4_store ys 0 (vsel m (v4_splat 0.0) d)))
+```
 ---
 ## 10. Compiler Implementation Roadmap
 | Stage | Content | Deliverable |

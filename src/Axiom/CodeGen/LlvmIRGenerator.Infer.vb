@@ -816,7 +816,6 @@ Namespace CodeGen
             Dim arrType = InferExpr(expr.Arguments(0), scope)
             If arrType.IsVector Then
                 Dim laneExpr = expr.Arguments(1)
-                Dim laneIndex As Integer = 0
                 Dim laneLiteral = TryCast(laneExpr, IntegerLiteralExprNode)
                 If laneLiteral Is Nothing Then
                     Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch,
@@ -832,7 +831,6 @@ Namespace CodeGen
                          "SIMD lane index " & laneLiteral.RawText & " is out of range for a " & arrType.LaneCount.ToString() & "-lane vector",
                          "use a constant lane index in [0, " & (arrType.LaneCount - 1).ToString() & "]")
                 End If
-                laneIndex = CInt(laneLiteral.Value)
                 Return arrType.LaneType
             End If
             If Not arrType.IsArray Then

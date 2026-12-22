@@ -1,0 +1,88 @@
+; SIMD backend fixture: vector types (V2/V4/V8/V16), constructors, splat,
+; elementwise arithmetic, masks/vsel, reductions, fma/sqrt, lane access and conversions.
+(use io [println])
+(use coll [range])
+
+(def zero4 (V4 F64) (v4_splat 0.0))
+
+(defn dot4 (a (V4 F64)) (b (V4 F64)) -> F64
+  (hsum (* a b)))
+
+(defn scale4 (v (V4 F64)) (s F64) -> (V4 F64)
+  (* v (v4_splat s)))
+
+(defn vec_sum (n Int) -> F64
+  (hsum (loop ((k 0) (acc (v4 0.0 0.0 0.0 0.0)))
+         (if (= k n)
+             acc
+             (recur (+ k 1) (+ acc (v4 1.0 2.0 3.0 4.0)))))))
+
+(let ((a (v4 1.0 2.0 3.0 4.0))
+      (b (v4 5.0 6.0 7.0 8.0)))
+  (println (toInt (dot4 a b)))
+  (println (toInt (hsum (+ a b))))
+  (println (toInt (hsum (- a b))))
+  (println (toInt (hsum (- a))))
+  (println (toInt (hsum (/ (v4 8.0 8.0 8.0 8.0) (v4 2.0 4.0 2.0 4.0)))))
+  (println (toInt (hsum (v4_splat 2.5))))
+  (println (toInt (hsum (neg a))))
+  (println (toInt (hsum (abs (v4 -1.0 2.0 -3.0 4.0)))))
+  (println (toInt (hsum (min (v4 1.0 5.0 3.0 9.0) (v4 4.0 2.0 6.0 1.0)))))
+  (println (toInt (hsum (max (v4 1.0 5.0 3.0 9.0) (v4 4.0 2.0 6.0 1.0)))))
+  (println (toInt (hsum (sqrt (v4 1.0 4.0 9.0 16.0)))))
+  (println (toInt (hsum (fma a b (v4 0.0 0.0 0.0 0.0)))))
+  (println (toInt (hsum (fma a b (v4 1.0 1.0 1.0 1.0)))))
+  (println (toInt (hsum (scale4 a 0.5))))
+  (println (toInt (hsum (+ a zero4))))
+  (println (toInt (hsum (if (= 1 1) a (v4_splat 0.0)))))
+  (println (= (hsum a) 10.0))
+  (println (= (hmax a) 4.0))
+  (println (= (hmin a) 1.0))
+  (println (toInt (at a 2))))
+
+; masks, vsel and comparison predicates
+(let ((a (v4 1.0 2.0 3.0 4.0))
+      (m (< a (v4_splat 2.5)))
+      (r (vsel m (v4 10.0 20.0 30.0 40.0) (v4 -1.0 -2.0 -3.0 -4.0))))
+  (println (at m 0))
+  (println (at m 2))
+  (println (toInt (hsum r)))
+  (println (at (<= a (v4 1.0 2.0 3.0 4.0)) 3))
+  (println (at (> a (v4 2.0 2.0 2.0 2.0)) 2))
+  (println (at (>= a (v4 1.0 2.0 3.0 4.0)) 3))
+  (println (at (!= a (v4 1.0 2.0 3.0 4.0)) 0))
+  (println (at (= a (v4 1.0 2.0 3.0 4.0)) 1))
+  (println (toInt (hsum (vsel (= a (v4 1.0 5.0 3.0 5.0)) (v4_splat 1.0) (v4_splat 0.0))))))
+
+; integer lanes (I32) and mask construction from Bools
+(let ((i (v4 1i32 2i32 3i32 4i32))
+      (j (v4_splat 10i32))
+      (mask (v4 true false true false)))
+  (println (toInt (hsum (* i j))))
+  (println (toInt (hsum (+ i (v4 10i32 10i32 10i32 10i32)))))
+  (println (hsum (vsel mask i (v4 0i32 0i32 0i32 0i32))))
+  (println (at (< i (v4 3i32 3i32 3i32 3i32)) 3))
+  (println (toInt (hsum (vsel (>= i (v4 2i32 2i32 2i32 2i32)) i (v4 0i32 0i32 0i32 0i32))))))
+
+; F32 lanes and scalar/vector conversions
+(let ((f (v4 1.0f32 2.0f32 3.0f32 4.0f32)))
+  (println (toInt (hsum (toF64 f))))
+  (println (toInt (hsum (toF64 (toF32 (v4 1.0 2.0 3.0 4.0))))))
+  (println (at (< f (v4_splat 3.0f32)) 2))
+  (println (toInt (hsum (fma f f (v4 1.0f32 1.0f32 1.0f32 1.0f32))))))
+
+; other widths: V2, V8, V16 and vector loop state
+(let ((v2 (v2 1.5 2.5)))
+  (println (toInt (hsum v2))))
+(let ((v8 (v8 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0)))
+  (println (toInt (hsum v8)))
+  (println (toInt (hmax v8))))
+(let ((v16 (v16_splat 1i32)))
+  (println (hsum v16)))
+(println (toInt (vec_sum 3)))
+(println (toInt (hsum (v8_splat 1.0))))
+
+; scalar sqrt/fma/toF32 remain available and share the intrinsic path
+(println (toInt (sqrt 81.0)))
+(println (toInt (fma 2.0 3.0 4.0)))
+(println (toInt (toF32 7.0)))

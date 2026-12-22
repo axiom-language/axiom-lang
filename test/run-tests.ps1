@@ -292,6 +292,55 @@ try {
     if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
 }
 
+# 10a. SIMD backend: vector types, LLVM vector IR, intrinsics, masks and runtime output.
+$simdFeatures = Join-Path $here "Valid\simd_features.axm"
+$tmpSimdDir = Join-Path $here "tmp_simd"
+if (Test-Path $tmpSimdDir) { Remove-Item $tmpSimdDir -Recurse -Force }
+New-Item -ItemType Directory -Path $tmpSimdDir -Force | Out-Null
+try {
+    $r = Invoke-Axc @("--ir", $simdFeatures)
+    Check "simd ir exit 0" ($r.ExitCode -eq 0)
+    Check "simd ir vector arithmetic" ($r.StdOut -like '*fmul <4 x double>*' -and $r.StdOut -like '*fadd <4 x double>*')
+    Check "simd ir fma intrinsic" ($r.StdOut -like '*@llvm.fma.v4f64*' -and $r.StdOut -like '*@llvm.fma.v4f32*')
+    Check "simd ir sqrt intrinsic" ($r.StdOut -like '*@llvm.sqrt.v4f64*' -and $r.StdOut -like '*@llvm.sqrt.f64*')
+    Check "simd ir comparison masks" ($r.StdOut -like '*fcmp olt <4 x double>*' -and $r.StdOut -like '*icmp sge <4 x i32>*')
+    Check "simd ir mask select" ($r.StdOut -like '*select <4 x i1>*')
+    Check "simd ir wide vectors" ($r.StdOut -like '*<8 x double>*' -and $r.StdOut -like '*<16 x i32>*')
+
+    $simdRunExe = Join-Path $tmpSimdDir "simd_features.exe"
+    $simdRunIr = Join-Path $tmpSimdDir "simd_features.ll"
+    $r = Invoke-Axc @("run", $simdFeatures, "--out", $simdRunExe, "--ir-out", $simdRunIr)
+    Check "simd run exit 0" ($r.ExitCode -eq 0)
+    $expectedSimd = @(
+        "70", "36", "-16", "-10", "12", "10", "-10", "10", "7", "24",
+        "10", "70", "74", "5", "10", "10",
+        "true", "true", "true", "3",
+        "true", "false", "23", "true", "true", "true", "false", "true", "2",
+        "100", "50", "4", "false", "9",
+        "10", "10", "false", "34",
+        "4", "36", "8", "16", "30", "8",
+        "9", "10", "7"
+    )
+    $actualSimd = (($r.StdOut -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }) -join ","
+    Check "simd run output sequence" ($actualSimd -eq ($expectedSimd -join ","))
+
+    $simdBad = Join-Path $tmpSimdDir "bad_mix.axm"
+    [System.IO.File]::WriteAllText($simdBad, "(use io [println])`n(println (+ (v4 1.0 2.0 3.0 4.0) 1.0))`n")
+    $r = Invoke-Axc @("build", $simdBad, "--out", (Join-Path $tmpSimdDir "bad_mix.exe"), "--ir-out", (Join-Path $tmpSimdDir "bad_mix.ll"), "--diags=json")
+    Check "simd mixed vector/scalar exit 1" ($r.ExitCode -eq 1)
+    $j = Convert-Json $r.StdOut
+    Check "simd mixed vector/scalar reports G0003" ((Get-Codes $j) -contains "G0003")
+
+    $simdBadIdx = Join-Path $tmpSimdDir "bad_idx.axm"
+    [System.IO.File]::WriteAllText($simdBadIdx, "(use io [println])`n(let ((v (v4 1.0 2.0 3.0 4.0)) (i 1)) (println (at v i)))`n")
+    $r = Invoke-Axc @("build", $simdBadIdx, "--out", (Join-Path $tmpSimdDir "bad_idx.exe"), "--ir-out", (Join-Path $tmpSimdDir "bad_idx.ll"), "--diags=json")
+    Check "simd dynamic lane index exit 1" ($r.ExitCode -eq 1)
+    $j = Convert-Json $r.StdOut
+    Check "simd dynamic lane index reports G0003" ((Get-Codes $j) -contains "G0003")
+} finally {
+    if (Test-Path $tmpSimdDir) { Remove-Item $tmpSimdDir -Recurse -Force }
+}
+
 # 10b. safe mode placeholder.
 $r = Invoke-Axc @("--safe", $fact)
 Check "safe exit 1 (M6 pending)" ($r.ExitCode -eq 1)
@@ -394,6 +443,56 @@ try {
     if (Test-Path $badProjDir) { Remove-Item $badProjDir -Recurse -Force }
     if (Test-Path $emptyProjDir) { Remove-Item $emptyProjDir -Recurse -Force }
     if (Test-Path $dotnetTemp) { Remove-Item $dotnetTemp -Recurse -Force }
+}
+
+# 12b. SIMD library sample: V4 F64 load/store kernels + VB.NET interop consumer.
+$simdProjDir = Join-Path $here "ProjectSamples\SimdLib"
+$simdProj = Join-Path $simdProjDir "SimdLib.axproj"
+$simdConsumerDir = Join-Path $here "ProjectSamples\SimdConsumer"
+$simdConsumerProj = Join-Path $simdConsumerDir "SimdConsumer.vbproj"
+$simdLibBin = Join-Path $simdProjDir "bin"
+$simdDotnetTemp = Join-Path $here "tmp_simd_dotnet"
+try {
+    if (Test-Path $simdLibBin) { Remove-Item $simdLibBin -Recurse -Force }
+    if (Test-Path (Join-Path $simdConsumerDir "bin")) { Remove-Item (Join-Path $simdConsumerDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $simdConsumerDir "obj")) { Remove-Item (Join-Path $simdConsumerDir "obj") -Recurse -Force }
+    if (Test-Path $simdDotnetTemp) { Remove-Item $simdDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $simdDotnetTemp -Force | Out-Null
+
+    $r = Invoke-Axc @("build", $simdProj, "--diags=json")
+    Check "SimdLib axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "SimdLib axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "SimdLib sources" ((@($j.sources) -join ",") -eq "simd.axm")
+    Check "SimdLib dll/lib/ir/interop exist" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    $simdLibIr = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "SimdLib IR vector load/store" ($simdLibIr -like '*load <4 x double>, ptr*' -and $simdLibIr -like '*store <4 x double> %*')
+    Check "SimdLib IR fma/sqrt intrinsics" ($simdLibIr -like '*@llvm.sqrt.f64*')
+
+    $simdInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "SimdLib interop dot_f64" ($simdInteropText -like "*Public Function dot_f64(a As Double(), b As Double(), n As Long) As Double*")
+    Check "SimdLib interop saxpy_f64" ($simdInteropText -like "*Public Sub saxpy_f64(alpha As Double, x As Double(), y As Double(), dst As Double(), n As Long)*")
+
+    $dotnetExe = (Get-Command dotnet).Source
+    $simdBuild = Invoke-Cmd $dotnetExe @("build", $simdConsumerProj, "-v", "minimal", "--nologo", "-m:1") $here $simdDotnetTemp
+    Check "VB SimdConsumer builds" ($simdBuild.ExitCode -eq 0)
+    if ($simdBuild.ExitCode -ne 0) {
+        Write-Host $simdBuild.StdOut
+        Write-Host $simdBuild.StdErr
+    } else {
+        $simdConsumerExe = Join-Path $simdConsumerDir "bin\Debug\net10.0\SimdConsumer.exe"
+        Check "VB SimdConsumer exe exists" (Test-Path $simdConsumerExe)
+        if (Test-Path $simdConsumerExe) {
+            $simdRun = Invoke-Cmd $simdConsumerExe @() $simdConsumerDir $simdDotnetTemp
+            Check "VB SimdConsumer exits 0" ($simdRun.ExitCode -eq 0)
+            Check "VB SimdConsumer checks pass" ($simdRun.StdOut -like "*simd checks: 14, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $simdLibBin) { Remove-Item $simdLibBin -Recurse -Force }
+    if (Test-Path (Join-Path $simdConsumerDir "bin")) { Remove-Item (Join-Path $simdConsumerDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $simdConsumerDir "obj")) { Remove-Item (Join-Path $simdConsumerDir "obj") -Recurse -Force }
+    if (Test-Path $simdDotnetTemp) { Remove-Item $simdDotnetTemp -Recurse -Force }
 }
 
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.

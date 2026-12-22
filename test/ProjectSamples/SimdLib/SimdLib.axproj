@@ -1,0 +1,25 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "SimdLib",
+  "version": "1.0.0",
+  "description": "SIMD test library: vector dot product, norm and SAXPY kernels over (Arr F64) buffers.",
+  "author": "AXIOM test suite",
+  "outputType": "library",
+  "outputName": "SimdLib",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Test.Simd",
+  "interopModule": "SimdLibInterop",
+  "interopFile": "bin/SimdLibInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "dot_f64",
+    "norm_f64",
+    "sum_f64",
+    "saxpy_f64"
+  ]
+}

@@ -404,6 +404,33 @@ Function values are not printable (`str`/`print` on a function is a compile erro
 | `rand` | `next_f64` | `(-> Rng F64)` | `(next_u64 >> 11) * 2^-53` in `[0,1)` |
 | `rand` | `shuffle!` | `(-> Rng (Vec T) ())` | Fisher-Yates: i from len-1 down to 1, j = next_u64 mod (i+1) |
 **IO conventions**: `println` prints canonical form + newline; `fmt "{} {}" a b`; `read_ints` reads all remaining integers into `(Vec Int)`; `read_line` returns `Opt Str` (None at EOF). Basic IO functions are in `io`, not the prelude: write `(use io [read_int println])` when you use them.
+### `simd` — SIMD vectors (LLVM backend extension, prelude builtins)
+Fixed-width SIMD vectors lower to LLVM `<N x T>` so numeric loops process multiple lanes per operation. No new syntax and no `use` are required: vector types are ordinary type applications and all SIMD operations are prelude functions.
+**Types**: `(V2 T)` `(V4 T)` `(V8 T)` `(V16 T)` where lane type `T` ∈ `{F64, F32, I64/U64, I32/U32, I16/U16, I8/U8}`; `(VN Bool)` is the comparison-mask type (LLVM `<N x i1>`). Lane types are explicit: scalar/vector mixing and mixed vector types are compile errors — use a splat builtin to broadcast a scalar.
+| Function / form | Signature / semantics |
+|---|---|
+| `v2` `v4` `v8` `v16` | `(vN x0 ... xN-1)` construct a vector from N scalar lanes (all same type, numeric or Bool) |
+| `v2_splat` `v4_splat` `v8_splat` `v16_splat` | `(vN_splat x)` broadcast a scalar to all N lanes |
+| `v2_load` `v4_load` `v8_load` `v16_load` | `(vN_load arr i)` load N consecutive elements from `(Arr T)`/`(Vec T)` at element index i (element-aligned, no bounds checks) |
+| `v2_store` `v4_store` `v8_store` `v16_store` | `(vN_store arr i v)` store N lanes to `arr[i .. i+N-1]`; returns `Unit` |
+| `+` `-` `*` `/` | element-wise on identical vector types (`-` unary allowed; `/` only F32/F64 lanes) |
+| `neg` `abs` `min` `max` | element-wise unary/min/max |
+| `fma` | `(fma a b c)` fused multiply-add on scalar or vector F32/F64 (`llvm.fma`) |
+| `sqrt` | `(sqrt x)` IEEE sqrt on scalar or vector F32/F64 (`llvm.sqrt`) |
+| `=` `!=` `<` `<=` `>` `>=` | exactly 2 vector operands -> mask `(VN Bool)`; no chaining; IEEE float predicates (NaN => `< <= > >= =` false, `!=` true) |
+| `vsel` | `(vsel mask a b)` lane-wise select (`mask` true picks `a`, else `b`) |
+| `hsum` `hmax` `hmin` | `(hsum v)` etc. horizontal reduction in lane order `0..N-1` to the scalar lane type (deterministic left-to-right, same semantics as scalar `+`/`min`/`max`) |
+| `at` | `(at v literal-index)` extract one lane; index must be an integer literal in `[0, N-1]` (else compile error); masks allowed (returns `Bool`) |
+| `toF64` `toF32` | lane-wise explicit numeric conversion for scalars or vectors (`F32->F64`, `F64->F32`, integer->float) |
+**Restrictions**: vectors are immutable (no `set!`); `div`/`mod`, `toInt`, printing a vector, chained vector comparisons and `(Arr (V... T))` are compile errors (`G0001`/`G0003`); combine masks with nested `vsel` (no vector logical operators); exported library APIs cannot pass/return vectors across the C ABI — export `(Arr F64)`/`(Arr F32)` buffers and call `vN_load`/`vN_store` inside. Vector loads/stores emit no bounds checks.
+```lisp
+(use io [println])
+(defn dot4 (a (V4 F64)) (b (V4 F64)) -> F64
+  (hsum (* a b)))
+(println (toInt (dot4 (v4 1.0 2.0 3.0 4.0) (v4 5.0 6.0 7.0 8.0))))   ; 70
+(let ((d (v4 1.0 2.0 3.0 4.0)) (m (< d (v4_splat 2.5))))
+  (vsel m (v4_splat 1.0) (v4_splat 0.0)))   ; lanes true for 1.0,2.0 -> [1.0 1.0 0.0 0.0]
+```
 ## 8. Idioms
 （下列每条为独立片段，不是同一个程序；需要时按需补 `use`）
 ```lisp
@@ -565,7 +592,7 @@ axc --safe main.axm              # (M6 analysis not implemented yet; reports S00
 axc --grammar                    # export the JSON grammar and diagnostic catalog
 axc explain E1002                # explain a diagnostic code and repair plan
 ```
-**LLVM build/run conventions**: `build` and `run` accept `--out <exe>` and `--ir-out <file.ll>`; a `.ll` and `.obj` are created alongside the executable by default. Top-level `def`/expressions execute in source order in an LLVM `main`; a zero-argument `defn main` is called automatically and an `Int` return becomes the process exit code (e.g. `(defn main -> Int 42)` exits 42). The LLVM backend currently supports `Int` (native i64), `I*`/`U*` storage, `F32`/`F64`, `Bool`, `Str`, `Unit`, caller-provided one-dimensional arrays `(Arr T)`/`(Vec T)` (e.g. `(Arr F64)`, lowered to `ptr`; interop exposes `Double()`), `defn`/`def`, `let`, `if`/`when`/`cond`, `and`/`or`, `loop`/`recur`, `while`, `for` over `(range ...)`, arithmetic/comparisons, `div`/`mod` (Euclidean), `min`/`max`/`abs`/`neg`, `toF64`/`toInt`, `even?`/`odd?`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`/`assert!`, and single-level array indexing `(at arr i)` / `(set! (at arr i) v)`; unsupported constructs produce structured `G0001`/`G0003` diagnostics. `Arr`/`Vec` have no allocation/length/bounds checks in the backend (callers pass valid flat buffers). `data`/`match`, closures, `Map`/`Set`/`Ref`, `for_collect`, collection literals, exact `Rat`, `Int` bignums, `F64` printing, and `--safe` analysis are later stages.
+**LLVM build/run conventions**: `build` and `run` accept `--out <exe>` and `--ir-out <file.ll>`; a `.ll` and `.obj` are created alongside the executable by default. Top-level `def`/expressions execute in source order in an LLVM `main`; a zero-argument `defn main` is called automatically and an `Int` return becomes the process exit code (e.g. `(defn main -> Int 42)` exits 42). The LLVM backend currently supports `Int` (native i64), `I*`/`U*` storage, `F32`/`F64`, `Bool`, `Str`, `Unit`, caller-provided one-dimensional arrays `(Arr T)`/`(Vec T)` (e.g. `(Arr F64)`, lowered to `ptr`; interop exposes `Double()`), fixed-width SIMD vectors `(V2/V4/V8/V16 T)` with prelude SIMD builtins (see the `simd` section above), `defn`/`def`, `let`, `if`/`when`/`cond`, `and`/`or`, `loop`/`recur`, `while`, `for` over `(range ...)`, arithmetic/comparisons, `div`/`mod` (Euclidean), `min`/`max`/`abs`/`neg`, `toF64`/`toF32`/`toInt`, `even?`/`odd?`, `sqrt`/`fma`, `println`/`print` (Int/Bool/Str), `read_int`, `panic`/`assert!`, and single-level array indexing `(at arr i)` / `(set! (at arr i) v)`; unsupported constructs produce structured `G0001`/`G0003` diagnostics. `Arr`/`Vec` have no allocation/length/bounds checks in the backend (callers pass valid flat buffers). `data`/`match`, closures, `Map`/`Set`/`Ref`, `for_collect`, collection literals, exact `Rat`, `Int` bignums, `F64` printing, and `--safe` analysis are later stages.
 **AXIOM project libraries (*.axproj)**: a JSON project file in the source folder (keys: `name`, `version`, `description`, `author`, `outputType`. Must be `library`; `outputName`, `outputDirectory` default `bin`, `rootNamespace`, `interopModule`, `interopFile`, `generateInterop`, `sources.include/exclude` default `**/*.axm` and excludes `bin/**`, `obj/**` + output dir, `exports`, `targetTriple` = `x86_64-pc-windows-msvc`, `llvmBinDir`). `axc build MyLib.axproj` recursively discovers matching `.axm` files (sorted deterministically), compiles them as one library module (no executable `main`; top-level `def`/expressions run once through an `axm_library_init` guard called from each exported API), and emits in `outputDirectory`: `<outputName>.ll`, `.obj`, `.dll` (dllexport `axm_fn_<name>` symbols, linked by `clang -shared`), `.lib` (true static COFF archive from `llvm-lib` containing the `.obj`), and `<InteropModule>.vb` (unless disabled). Exported functions default to all top-level `defn`, or exactly the names in `exports`; unknown exports fail with `G0002`. The generated VB module is `Namespace Global.<rootNamespace>` / `Public Module <interopModule>` with `Public Const LibraryFile`, private `DllImport(..., EntryPoint:="axm_fn_...", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)` raw entry points and public typed wrappers: Int→Long, F64→Double, Bool↔Byte/Boolean, Str↔UTF-8 `String` (`Marshal.StringToCoTaskMemUTF8`/`FreeCoTaskMem` for params; `PtrToStringUTF8` for return). Place the DLL beside the .NET assembly or on the DLL search path. Project diagnostics are `J0001` invalid JSON, `J0002` invalid metadata, `J0003` no sources, `J0004` project I/O failure; `axc build MyLib.axproj --diags=json` returns `ok`, `project`, `sources`, `outputs`, `exports`, `diags`.
 ### 12.2 Diagnostic Format
 ```json

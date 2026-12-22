@@ -1,0 +1,40 @@
+; SimdLib project source: V4 F64 SIMD kernels over caller-provided (Arr F64) buffers.
+; No bounds checks are emitted by the LLVM backend: callers must pass valid lengths.
+
+(defn dot_f64 (a (Arr F64)) (b (Arr F64)) (n Int) -> F64
+  (let ((lanes (div n 4)))
+    (let ((sums (loop ((i 0) (acc (v4 0.0 0.0 0.0 0.0)))
+                  (if (= i lanes)
+                      acc
+                      (recur (+ i 1)
+                             (+ acc (* (v4_load a (* i 4))
+                                       (v4_load b (* i 4)))))))))
+      (let ((head (hsum sums))
+            (tailStart (* lanes 4)))
+        (loop ((k tailStart) (s head))
+          (if (= k n)
+              s
+              (recur (+ k 1) (+ s (* (at a k) (at b k))))))))))
+
+(defn norm_f64 (a (Arr F64)) (n Int) -> F64
+  (sqrt (dot_f64 a a n)))
+
+(defn sum_f64 (a (Arr F64)) (n Int) -> F64
+  (let ((lanes (div n 4)))
+    (let ((head (hsum (loop ((i 0) (acc (v4 0.0 0.0 0.0 0.0)))
+                        (if (= i lanes)
+                            acc
+                            (recur (+ i 1) (+ acc (v4_load a (* i 4)))))))))
+      (loop ((k (* lanes 4)) (s head))
+        (if (= k n)
+            s
+            (recur (+ k 1) (+ s (at a k))))))))
+
+(defn saxpy_f64 (alpha F64) (x (Arr F64)) (y (Arr F64)) (dst (Arr F64)) (n Int) -> Unit
+  (let ((lanes (div n 4))
+        (va (v4_splat alpha)))
+    (for (i (range 0 lanes))
+      (let ((off (* i 4)))
+        (v4_store dst off (+ (* va (v4_load x off)) (v4_load y off)))))
+    (for (k (range (* lanes 4) n))
+      (set! (at dst k) (+ (* alpha (at x k)) (at y k))))))

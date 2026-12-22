@@ -703,6 +703,9 @@ Namespace CodeGen
                     Return EmitAssert(ctx, callExpr)
             End Select
 
+            Dim simdValue As IRValue = Nothing
+            If TryEmitSimdCall(ctx, name, callExpr, simdValue) Then Return simdValue
+
             Dim sig As FunctionSignature = Nothing
             If Not _functions.TryGetValue(name, sig) Then
                 Fail(callExpr.Span, DiagnosticCodes.IRUndefinedName, "undefined function '" & name & "'", Nothing)
@@ -717,9 +720,12 @@ Namespace CodeGen
             Dim args = EvalArgs(ctx, callExpr)
             Dim argType = TypeOfExpr(callExpr.Arguments(0))
             Dim irType = argType.IRType
-            Dim isFloat = argType.IsFloat
+            Dim isFloat = argType.IsFloatLane
 
             If name = "-" AndAlso args.Count = 1 Then
+                If argType.IsVector Then
+                    Return EmitBinary(ctx, If(isFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), IRConstant.Zero(irType), args(0), irType)
+                End If
                 If isFloat Then
                     Return EmitBinary(ctx, IRBinaryOp.FSub, FloatConstant(0.0, irType), args(0), irType)
                 Else
@@ -776,7 +782,7 @@ Namespace CodeGen
             Dim acc As IRValue = args(0)
             For i As Integer = 1 To args.Count - 1
                 Dim op As IRCompareOp
-                If argType.IsFloat Then
+                If argType.IsFloatLane Then
                     op = If(name = "min", IRCompareOp.OLT, IRCompareOp.OGT)
                 Else
                     op = If(name = "min", IRCompareOp.SLT, IRCompareOp.SGT)
@@ -792,13 +798,21 @@ Namespace CodeGen
             Dim argType = TypeOfExpr(callExpr.Arguments(0))
             Dim irType = argType.IRType
             Dim x = args(0)
-            Dim zero As IRValue = If(argType.IsFloat, CType(FloatConstant(0.0, irType), IRValue), CType(IRConstant.Int(0, irType.BitWidth), IRValue))
-            Dim isNeg As IRCompareOp = If(argType.IsFloat, IRCompareOp.OLT, IRCompareOp.SLT)
+            Dim isFloat = argType.IsFloatLane
+            Dim zero As IRValue
+            If argType.IsVector Then
+                zero = IRConstant.Zero(irType)
+            ElseIf isFloat Then
+                zero = FloatConstant(0.0, irType)
+            Else
+                zero = IRConstant.Int(0, irType.BitWidth)
+            End If
+            Dim isNeg As IRCompareOp = If(isFloat, IRCompareOp.OLT, IRCompareOp.SLT)
             If name = "neg" Then
-                Return EmitBinary(ctx, If(argType.IsFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
+                Return EmitBinary(ctx, If(isFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
             End If
             Dim cmp = EmitCompare(ctx, isNeg, x, zero, irType)
-            Dim negX = EmitBinary(ctx, If(argType.IsFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
+            Dim negX = EmitBinary(ctx, If(isFloat, IRBinaryOp.FSub, IRBinaryOp.[Sub]), zero, x, irType)
             Return EmitSelect(ctx, cmp, negX, x, irType)
         End Function
 
@@ -820,7 +834,7 @@ Namespace CodeGen
         End Function
 
         Private Function MapCompareOp(name As String, argType As AxType) As IRCompareOp
-            If argType.IsFloat Then
+            If argType.IsFloatLane Then
                 Select Case name
                     Case "=" : Return IRCompareOp.OEQ
                     Case "!=" : Return IRCompareOp.UNE
@@ -851,6 +865,9 @@ Namespace CodeGen
         Private Function EmitToF64(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
             Dim args = EvalArgs(ctx, callExpr)
             Dim src = TypeOfExpr(callExpr.Arguments(0))
+            If src.IsVector Then
+                Return EmitSimdToFloat64(ctx, src, args(0))
+            End If
             If src.IsInteger Then
                 Return EmitCast(ctx, IRCastOp.SIToFP, args(0), src.IRType, IRType.Double)
             End If
@@ -1163,6 +1180,14 @@ Namespace CodeGen
         End Function
 
         Private Function EmitAt(ctx As FunctionContext, expr As AtExprNode) As IRValue
+            Dim containerType = TypeOfExpr(expr.Arguments(0))
+            If containerType.IsVector Then
+                Dim vecValue = EmitExpr(ctx, expr.Arguments(0))
+                Dim laneType = TypeOfExpr(expr)
+                Dim laneLiteral = DirectCast(expr.Arguments(1), IntegerLiteralExprNode)
+                Dim laneIndex = CInt(laneLiteral.Value)
+                Return EmitVectorLaneExtract(ctx, vecValue, containerType.IRType, laneType.IRType, laneIndex)
+            End If
             Dim arrValue = EmitExpr(ctx, expr.Arguments(0))
             Dim indexValue = EmitExpr(ctx, expr.Arguments(1))
             Dim resultType = TypeOfExpr(expr)
