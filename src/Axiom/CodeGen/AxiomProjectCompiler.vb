@@ -26,6 +26,7 @@ Namespace CodeGen
         Public Property StaticLibraryFile As String
         Public Property DllFile As String
         Public Property InteropFile As String
+        Public Property HeaderFile As String = String.Empty
         Public Property ExportedFunctions As IReadOnlyList(Of AxiomApiFunction)
         Public Property LlvmExitCode As Integer
         Public Property LlvmErrorText As String
@@ -171,6 +172,8 @@ Namespace CodeGen
             Dim dllFile = Path.Combine(outDir, baseName & ".dll")
             Dim interopFile As String = Nothing
             If project.GenerateInterop AndAlso Not project.IsStaticLibrary Then interopFile = project.ResolveInteropFile()
+            Dim headerFile As String = Nothing
+            If project.GenerateHeader AndAlso project.IsLibrary Then headerFile = project.ResolveHeaderFile()
 
             Try
                 irResult.IRModule.Save(irFile)
