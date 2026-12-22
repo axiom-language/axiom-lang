@@ -183,22 +183,27 @@ Namespace Syntax
             sb.Append(",""diags"":[")
             For i As Integer = 0 To _items.Count - 1
                 If i > 0 Then sb.Append(",")
-                Dim d = _items(i)
-                sb.Append("{")
-                sb.Append("""file"":").Append(JsonString(d.FileName)).Append(",")
-                sb.Append("""line"":").Append(d.Line.ToString(CultureInfo.InvariantCulture)).Append(",")
-                sb.Append("""col"":").Append(d.Column.ToString(CultureInfo.InvariantCulture)).Append(",")
-                sb.Append("""end_line"":").Append(d.EndLine.ToString(CultureInfo.InvariantCulture)).Append(",")
-                sb.Append("""end_col"":").Append(d.EndColumn.ToString(CultureInfo.InvariantCulture)).Append(",")
-                sb.Append("""code"":").Append(JsonString(d.Code)).Append(",")
-                sb.Append("""severity"":").Append(JsonString(d.Severity)).Append(",")
-                sb.Append("""msg"":").Append(JsonString(d.Message))
-                If Not String.IsNullOrEmpty(d.Hint) Then
-                    sb.Append(",""hint"":").Append(JsonString(d.Hint))
-                End If
-                sb.Append("}")
+                sb.Append(DiagnosticJson(_items(i)))
             Next
             sb.Append("]}")
+            Return sb.ToString()
+        End Function
+
+        Friend Shared Function DiagnosticJson(d As AxiomDiagnostic) As String
+            Dim sb As New StringBuilder()
+            sb.Append("{")
+            sb.Append("""file"":").Append(JsonString(d.FileName)).Append(",")
+            sb.Append("""line"":").Append(d.Line.ToString(CultureInfo.InvariantCulture)).Append(",")
+            sb.Append("""col"":").Append(d.Column.ToString(CultureInfo.InvariantCulture)).Append(",")
+            sb.Append("""end_line"":").Append(d.EndLine.ToString(CultureInfo.InvariantCulture)).Append(",")
+            sb.Append("""end_col"":").Append(d.EndColumn.ToString(CultureInfo.InvariantCulture)).Append(",")
+            sb.Append("""code"":").Append(JsonString(d.Code)).Append(",")
+            sb.Append("""severity"":").Append(JsonString(d.Severity)).Append(",")
+            sb.Append("""msg"":").Append(JsonString(d.Message))
+            If Not String.IsNullOrEmpty(d.Hint) Then
+                sb.Append(",""hint"":").Append(JsonString(d.Hint))
+            End If
+            sb.Append("}")
             Return sb.ToString()
         End Function
 
