@@ -569,6 +569,7 @@ Public Module CLI
             Console.WriteLine("  obj:     " & result.ObjectFile)
             Console.WriteLine("  ir:      " & result.IrFile)
             If Not String.IsNullOrEmpty(result.InteropFile) Then Console.WriteLine("  interop: " & result.InteropFile)
+            If Not String.IsNullOrEmpty(result.HeaderFile) Then Console.WriteLine("  header:  " & result.HeaderFile)
         Else
             For Each d In result.Diagnostics
                 Console.Error.WriteLine(d.ToString())
@@ -607,7 +608,8 @@ Public Module CLI
         sb.Append("""object"":").Append(JsonDebug.Quote(If(result.ObjectFile, ""))).Append(",")
         sb.Append("""staticLibrary"":").Append(JsonDebug.Quote(If(result.StaticLibraryFile, ""))).Append(",")
         sb.Append("""dll"":").Append(JsonDebug.Quote(If(result.DllFile, ""))).Append(",")
-        sb.Append("""interopModule"":").Append(JsonDebug.Quote(If(result.InteropFile, "")))
+        sb.Append("""interopModule"":").Append(JsonDebug.Quote(If(result.InteropFile, ""))).Append(",")
+        sb.Append("""header"":").Append(JsonDebug.Quote(If(result.HeaderFile, "")))
         sb.Append("}")
         sb.Append(",""exports"":[")
         If result.ExportedFunctions IsNot Nothing Then

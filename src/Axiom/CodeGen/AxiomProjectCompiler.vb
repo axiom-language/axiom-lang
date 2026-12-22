@@ -311,6 +311,17 @@ Namespace CodeGen
                 End Try
             End If
 
+            ' 5) Generate the C/C++ header for exported C ABI functions.
+            If headerFile IsNot Nothing Then
+                Dim headerError As String = Nothing
+                If Not TryWriteHeader(project, irResult.ExportedFunctions, headerFile, headerError) Then
+                    allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.ProjectIoFailure,
+                                          "unable to write C/C++ header '" & headerFile & "': " & headerError,
+                                          "check the headerFile setting and output directory permissions"))
+                    Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
+                End If
+            End If
+
             Return New AxiomProjectBuildResult With {
                 .Project = project,
                 .SourceFiles = sourceFiles.Select(Function(s) s.RelativePath).ToList().AsReadOnly(),
@@ -323,10 +334,24 @@ Namespace CodeGen
                 .StaticLibraryFile = libFile,
                 .DllFile = dllFile,
                 .InteropFile = If(interopFile, String.Empty),
+                .HeaderFile = If(headerFile, String.Empty),
                 .ExportedFunctions = irResult.ExportedFunctions,
                 .LlvmExitCode = 0,
                 .LlvmErrorText = String.Empty
             }
+        End Function
+
+        Private Shared Function TryWriteHeader(project As AxiomProject, functions As IReadOnlyList(Of AxiomApiFunction), headerFile As String, ByRef errorText As String) As Boolean
+            Try
+                Dim headerCode = CHeaderGenerator.Generate(project, functions)
+                Dim headerDir = Path.GetDirectoryName(Path.GetFullPath(headerFile))
+                If Not String.IsNullOrEmpty(headerDir) AndAlso Not Directory.Exists(headerDir) Then Directory.CreateDirectory(headerDir)
+                File.WriteAllText(headerFile, headerCode, New UTF8Encoding(False))
+                Return True
+            Catch ex As Exception
+                errorText = ex.Message
+                Return False
+            End Try
         End Function
 
         Private Shared Function EnsureReferenceBuilt(refProject As AxiomProject, stack As HashSet(Of String), allDiags As List(Of AxiomDiagnostic)) As AxiomProjectBuildResult
