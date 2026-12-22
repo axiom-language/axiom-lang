@@ -38,6 +38,6 @@ See also [`docs/README.md`](docs/README.md) for the full documentation index and
 
 - [`docs/README.md`](docs/README.md) — complete documentation index
 - [`README.md`](README.md) — design specification index
-- [`bcl/`](bcl) — AXIOM-only BCL static library projects (CSV, DataFrame, Stats, Tensor)
+- [`bcl/`](bcl) — AXIOM-only BCL static library projects (CSV, DataFrame, Stats, Tensor, KMeans, MLP)
 - [`demo/`](demo) — PCA, MLP and SIMD demo projects
 - [`test/`](test) — test fixtures and `run-tests.ps1`
