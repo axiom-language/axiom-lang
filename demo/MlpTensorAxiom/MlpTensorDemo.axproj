@@ -1,0 +1,27 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "MlpTensorDemo",
+  "version": "1.0.0",
+  "description": "AXIOM MLP demo/test project: consumes Axiom.BCL.Mlp (tensor-based multilayer perceptron) and Axiom.BCL.DataFrame/Csv to train and evaluate an MLP on demo/bezdekIris.csv, exposing VB.NET-friendly test APIs.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "MlpTensorDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.MlpTensor",
+  "interopModule": "MlpTensorDemoInterop",
+  "interopFile": "bin/MlpTensorDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "mlp_demo_iris_run",
+    "mlp_demo_selfcheck"
+  ],
+  "references": [
+    "../../bcl/src/Mlp/Mlp.axproj",
+    "../../bcl/src/DataFrame/DataFrame.axproj"
+  ]
+}

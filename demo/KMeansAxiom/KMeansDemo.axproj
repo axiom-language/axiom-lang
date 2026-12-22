@@ -1,0 +1,29 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "KMeansDemo",
+  "version": "1.0.0",
+  "description": "AXIOM K-Means demo/test project: consumes Axiom.BCL.KMeans (built on Axiom.BCL.Tensor) and Axiom.BCL.DataFrame/Csv to cluster demo/bezdekIris.csv and expose VB.NET-friendly test APIs.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "KMeansDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.KMeans",
+  "interopModule": "KMeansDemoInterop",
+  "interopFile": "bin/KMeansDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "kmeans_demo_iris_fit",
+    "kmeans_demo_iris_predict",
+    "kmeans_demo_iris_purity",
+    "kmeans_demo_selfcheck"
+  ],
+  "references": [
+    "../../bcl/src/KMeans/KMeans.axproj",
+    "../../bcl/src/DataFrame/DataFrame.axproj"
+  ]
+}

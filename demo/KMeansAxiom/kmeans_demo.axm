@@ -1,0 +1,109 @@
+; AXIOM K-Means demo project: consumes Axiom.BCL.KMeans (tensor-based K-Means)
+; and Axiom.BCL.DataFrame/CSV to run clustering tests on demo/bezdekIris.csv.
+
+(use coll [vec len push! range])
+(use test [assert!])
+
+; --- internal helpers -------------------------------------------------------
+
+(defn kmeans_demo_iris_matrix (path Str) -> (Vec F64)
+  (let ((df (df_from_csv path)))
+    (let ((n (df_nrow df))
+          (c1 (df_col_f64 df 1))
+          (c2 (df_col_f64 df 2))
+          (c3 (df_col_f64 df 3))
+          (c4 (df_col_f64 df 4))
+          (out (Vec F64) (vec)))
+      (for (i (range 0 n))
+        (push! out (at c1 i))
+        (push! out (at c2 i))
+        (push! out (at c3 i))
+        (push! out (at c4 i)))
+      out)))
+
+; --- demo self check on synthetic clusters ---------------------------------
+
+(defn kmeans_demo_selfcheck -> Bool
+  (let ((x [0.0 0.0 0.0 1.0 10.0 10.0 10.0 11.0])
+        (r (kmeans_fit x 4 2 2 50 7)))
+    (let ((labels (at r 0))
+          (centroids (at r 1))
+          (inertia (at r 2))
+          (iters (at r 3)))
+      (assert! (= (len labels) 4))
+      (assert! (= (len centroids) 4))
+      (assert! (= (at labels 0) (at labels 1)))
+      (assert! (= (at labels 2) (at labels 3)))
+      (assert! (not (= (at labels 0) (at labels 2))))
+      (assert! (= inertia 1.0))
+      (assert! (= iters 1))
+      (let ((pred (kmeans_predict x 4 2 centroids 2)))
+        (assert! (= (at pred 0) (at labels 0)))
+        (assert! (= (at pred 1) (at labels 1)))
+        (assert! (= (at pred 2) (at labels 2)))
+        (assert! (= (at pred 3) (at labels 3))))
+      true)))
+
+; --- public APIs ------------------------------------------------------------
+
+(defn kmeans_demo_iris_fit (path Str) (k Int) (max_iters Int) (seed Int)
+                            (labels_out (Arr F64)) (centroids_out (Arr F64)) (stats_out (Arr F64)) -> Int
+  (let ((x (kmeans_demo_iris_matrix path))
+        (n (div (len x) 4))
+        (d 4))
+    (let ((res (kmeans_fit x n d k max_iters seed)))
+      (let ((labels (at res 0))
+            (centroids (at res 1))
+            (inertia (at res 2))
+            (iters (at res 3)))
+        (for (i (range 0 n))
+          (set! (at labels_out i) (toF64 (at labels i))))
+        (for (i (range 0 (* k d)))
+          (set! (at centroids_out i) (at centroids i)))
+        (set! (at stats_out 0) inertia)
+        (set! (at stats_out 1) (toF64 iters))
+        (set! (at stats_out 2) (toF64 n))
+        (set! (at stats_out 3) (toF64 d))
+        (set! (at stats_out 4) (toF64 k))
+        n))))
+
+(defn kmeans_demo_iris_predict (path Str) (centroids_in (Arr F64)) (k Int) (labels_out (Arr F64)) -> Int
+  (let ((x (kmeans_demo_iris_matrix path))
+        (n (div (len x) 4))
+        (d 4)
+        (c (Vec F64) (vec)))
+    (for (i (range 0 (* k d)))
+      (push! c (at centroids_in i)))
+    (let ((labels (kmeans_predict x n d c k)))
+      (for (i (range 0 n))
+        (set! (at labels_out i) (toF64 (at labels i))))
+      n)))
+
+(defn kmeans_demo_class_index (name Str) -> Int
+  (if (= name "Iris-setosa")
+      0
+      (if (= name "Iris-versicolor") 1 2)))
+
+(defn kmeans_demo_iris_purity (path Str) (labels_in (Arr F64)) (n Int) (k Int) -> F64
+  (let ((df (df_from_csv path))
+        (classes (df_col df 5)))
+    (when (not (= (df_nrow df) n))
+      (panic "kmeans_demo_iris_purity: n does not match row count"))
+    (let ((counts (Vec Int) (vec (* k 3) 0)))
+      (for (i (range 0 n))
+        (let ((lbl (toInt (at labels_in i)))
+              (cls (kmeans_demo_class_index (at classes i))))
+          (when (or (< lbl 0) (>= lbl k))
+            (panic "kmeans_demo_iris_purity: invalid cluster label"))
+          (set! (at counts (+ (* lbl 3) cls))
+                (+ (at counts (+ (* lbl 3) cls)) 1))))
+      (let ((maj (loop ((j 0) (acc 0))
+                   (if (= j k)
+                       acc
+                       (let ((a (at counts (* j 3)))
+                             (b (at counts (+ (* j 3) 1)))
+                             (c (at counts (+ (* j 3) 2))))
+                         (let ((m (if (> a b) a b)))
+                           (let ((m2 (if (> m c) m c)))
+                             (recur (+ j 1) (+ acc m2)))))))))
+        (/ (toF64 maj) (toF64 n))))))
