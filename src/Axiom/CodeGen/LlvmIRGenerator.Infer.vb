@@ -1160,11 +1160,6 @@ Namespace CodeGen
         End Function
 
         Private Function InferIterableElementType(collection As ExprNode, scope As InferScope) As AxType
-            Dim callExpr = TryCast(collection, CallExprNode)
-            If callExpr IsNot Nothing AndAlso DirectCastName(callExpr.Callee) = "range" Then
-                InferRangeCollection(collection, scope)
-                Return AxType.IntegerType(IRType.I64)
-            End If
             Dim ct = InferExpr(collection, scope)
             If ct.IsVec OrElse ct.IsList OrElse ct.IsSet Then Return ct.ElementType
             If ct.IsMap Then Return AxType.TupleOf({ct.ElementType, ct.ValueType})

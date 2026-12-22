@@ -589,10 +589,27 @@ Namespace CodeGen
                 Return IRConstant.Bool(bl.Value)
             End If
 
+            Dim cl = TryCast(expr, CharLiteralExprNode)
+            If cl IsNot Nothing Then
+                Return IRConstant.Int(cl.CodePoint, 32)
+            End If
+
             If TypeOf expr Is UnitLiteralExprNode Then Return Nothing
 
             Dim name = TryCast(expr, NameExprNode)
-            If name IsNot Nothing Then Return EmitNameExpr(ctx, name)
+            If name IsNot Nothing Then Return EmitStdNameExpr(ctx, name)
+
+            Dim fnExpr = TryCast(expr, FnExprNode)
+            If fnExpr IsNot Nothing Then Return EmitFnExpr(ctx, fnExpr)
+
+            Dim vecLit = TryCast(expr, VecLiteralExprNode)
+            If vecLit IsNot Nothing Then Return EmitVecLiteral(ctx, vecLit)
+
+            Dim mapLit = TryCast(expr, MapLiteralExprNode)
+            If mapLit IsNot Nothing Then Return EmitMapLiteral(ctx, mapLit)
+
+            Dim setLit = TryCast(expr, SetLiteralExprNode)
+            If setLit IsNot Nothing Then Return EmitSetLiteral(ctx, setLit)
 
             Dim callExpr = TryCast(expr, CallExprNode)
             If callExpr IsNot Nothing Then Return EmitCallExpr(ctx, callExpr)
@@ -615,8 +632,14 @@ Namespace CodeGen
             Dim forExpr = TryCast(expr, ForExprNode)
             If forExpr IsNot Nothing Then Return EmitFor(ctx, forExpr)
 
+            Dim forCollect = TryCast(expr, ForCollectExprNode)
+            If forCollect IsNot Nothing Then Return EmitForCollect(ctx, forCollect)
+
             Dim whileExpr = TryCast(expr, WhileExprNode)
             If whileExpr IsNot Nothing Then Return EmitWhile(ctx, whileExpr)
+
+            Dim matchExpr = TryCast(expr, MatchExprNode)
+            If matchExpr IsNot Nothing Then Return EmitMatchExpr(ctx, matchExpr)
 
             Dim condExpr = TryCast(expr, CondExprNode)
             If condExpr IsNot Nothing Then Return EmitCond(ctx, condExpr)
@@ -625,10 +648,10 @@ Namespace CodeGen
             If logical IsNot Nothing Then Return EmitLogical(ctx, logical)
 
             Dim atExpr = TryCast(expr, AtExprNode)
-            If atExpr IsNot Nothing Then Return EmitAt(ctx, atExpr)
+            If atExpr IsNot Nothing Then Return EmitAtExpression(ctx, atExpr)
 
             Dim setExpr = TryCast(expr, SetExprNode)
-            If setExpr IsNot Nothing Then Return EmitSet(ctx, setExpr)
+            If setExpr IsNot Nothing Then Return EmitSetExpression(ctx, setExpr)
 
             Fail(expr.Span, DiagnosticCodes.IRUnsupported, "expression '" & expr.GetType().Name & "' is not supported by the LLVM backend", Nothing)
             Return Nothing
@@ -666,8 +689,23 @@ Namespace CodeGen
         Private Function EmitCallExpr(ctx As FunctionContext, callExpr As CallExprNode) As IRValue
             Dim name = DirectCastName(callExpr.Callee)
             If name Is Nothing Then
-                Fail(callExpr.Span, DiagnosticCodes.IRUnsupported, "only direct calls to named functions and builtins are supported by the LLVM backend", Nothing)
+                Dim ctorName = ConstructorCallName(callExpr.Callee)
+                If ctorName IsNot Nothing Then
+                    Return EmitStdConstructorCall(ctx, ctorName, callExpr)
+                End If
+                Dim fnType = TypeOfExpr(callExpr.Callee)
+                If Not fnType.IsFunction Then
+                    Fail(callExpr.Span, DiagnosticCodes.IRUnsupported, "call target is not a function", Nothing)
+                End If
+                Dim closure = EmitExpr(ctx, callExpr.Callee)
+                Dim argVals = EvalArgs(ctx, callExpr)
+                Return EmitClosureCall(ctx, closure, fnType, argVals)
             End If
+
+            Dim stdHandled As Boolean = False
+            Dim stdValue As IRValue = Nothing
+            If TryEmitStdCall(ctx, name, callExpr, stdValue, stdHandled) Then Return stdValue
+            If stdHandled Then Return Nothing
 
             Select Case name
                 Case "+", "-", "*"
@@ -820,10 +858,21 @@ Namespace CodeGen
             Dim args = EvalArgs(ctx, callExpr)
             Dim argType = TypeOfExpr(callExpr.Arguments(0))
             Dim irType = argType.IRType
+            If argType.IsVector Then
+                Dim op = MapCompareOp(name, argType)
+                Return EmitCompare(ctx, op, args(0), args(1), irType)
+            End If
             Dim result As IRValue = Nothing
             For i As Integer = 0 To args.Count - 2
-                Dim op = MapCompareOp(name, argType)
-                Dim cmp = EmitCompare(ctx, op, args(i), args(i + 1), irType)
+                Dim cmp As IRValue
+                If name = "=" Then
+                    cmp = EmitEqualValues(ctx, args(i), args(i + 1), argType)
+                ElseIf name = "!=" Then
+                    Dim eq = EmitEqualValues(ctx, args(i), args(i + 1), argType)
+                    cmp = EmitBinary(ctx, IRBinaryOp.Xor, eq, IRConstant.Bool(True), IRType.I1)
+                Else
+                    cmp = EmitOrderComparison(ctx, name, args(i), args(i + 1), argType)
+                End If
                 If result Is Nothing Then
                     result = cmp
                 Else
@@ -1080,64 +1129,27 @@ Namespace CodeGen
         End Function
 
         Private Function EmitFor(ctx As FunctionContext, expr As ForExprNode) As IRValue
-            Dim callExpr = DirectCast(expr.Collection, CallExprNode)
-            Dim argVals = EvalArgs(ctx, callExpr)
-            Dim startVal As IRValue
-            Dim endVal As IRValue
-            Dim stepValue As Long
-
-            Select Case argVals.Count
-                Case 1
-                    startVal = IRConstant.Int(0, 64)
-                    endVal = argVals(0)
-                    stepValue = 1
-                Case 2
-                    startVal = argVals(0)
-                    endVal = argVals(1)
-                    stepValue = 1
-                Case Else
-                    startVal = argVals(0)
-                    endVal = argVals(1)
-                    Dim stepLit = DirectCast(callExpr.Arguments(2), IntegerLiteralExprNode)
-                    If stepLit.Value < New BigInteger(Long.MinValue) OrElse stepLit.Value > New BigInteger(Long.MaxValue) Then
-                        Fail(callExpr.Arguments(2).Span, DiagnosticCodes.IRTypeMismatch, "range step is out of 64-bit range", Nothing)
-                    End If
-                    stepValue = CType(stepLit.Value, Long)
-            End Select
-
-            Dim indexSlot = EmitAlloca(ctx, IRType.I64, "for_i")
-            EmitStore(ctx, indexSlot, IRType.I64, startVal)
-            Dim stepConst As New IRConstant(IRType.I64, stepValue.ToString(CultureInfo.InvariantCulture))
-
-            ctx.PushScope()
-            Dim vp = TryCast(expr.Pattern, VariablePatternNode)
-            If vp IsNot Nothing Then
-                ctx.AddVariable(vp.Name, AxType.IntegerType(IRType.I64), indexSlot)
-            End If
-
-            Dim headerBlock = NewBlock(ctx, "for_cond")
-            Dim bodyBlock = NewBlock(ctx, "for_body")
-            Dim exitBlock = NewBlock(ctx, "for_exit")
-            EmitBr(ctx, headerBlock.Label)
-
-            SwitchBlock(ctx, headerBlock)
-            Dim iVal = EmitLoad(ctx, indexSlot, IRType.I64)
-            Dim op = If(stepValue > 0, IRCompareOp.SLT, IRCompareOp.SGT)
-            Dim cond = EmitCompare(ctx, op, iVal, endVal, IRType.I64)
-            EmitCondBr(ctx, cond, bodyBlock.Label, exitBlock.Label)
-
-            SwitchBlock(ctx, bodyBlock)
-            EmitExprList(ctx, expr.Body)
-            If Not ctx.BlockTerminated Then
-                Dim cur = EmitLoad(ctx, indexSlot, IRType.I64)
-                Dim nextVal = EmitBinary(ctx, IRBinaryOp.[Add], cur, stepConst, IRType.I64)
-                EmitStore(ctx, indexSlot, IRType.I64, nextVal)
-                EmitBr(ctx, headerBlock.Label)
-            End If
-
-            ctx.PopScope()
-            SwitchBlock(ctx, exitBlock)
+            EmitIterableLoop(ctx, expr.Collection, expr.Pattern,
+                             Sub()
+                                 EmitExprList(ctx, expr.Body)
+                             End Sub)
             Return Nothing
+        End Function
+
+        Private Function EmitForCollect(ctx As FunctionContext, expr As ForCollectExprNode) As IRValue
+            Dim bodyType = TypeOfExpr(expr.Body)
+            Dim result = CallRuntime(ctx, "axm_vec_new", IRType.Ptr, IRConstant.Int(0, 64))
+            Dim resSlot = EmitAlloca(ctx, IRType.Ptr, "fc")
+            EmitStore(ctx, resSlot, IRType.Ptr, result)
+            EmitIterableLoop(ctx, expr.Collection, expr.Pattern,
+                             Sub()
+                                 Dim val = EmitExpr(ctx, expr.Body)
+                                 If val Is Nothing Then Return
+                                 Dim w = EmitToWord(ctx, val, bodyType)
+                                 Dim vec = EmitLoad(ctx, resSlot, IRType.Ptr)
+                                 CallRuntimeVoid(ctx, "axm_vec_push", vec, w)
+                             End Sub)
+            Return EmitLoad(ctx, resSlot, IRType.Ptr)
         End Function
 
         Private Function EmitCond(ctx As FunctionContext, expr As CondExprNode) As IRValue
@@ -1180,31 +1192,11 @@ Namespace CodeGen
         End Function
 
         Private Function EmitAt(ctx As FunctionContext, expr As AtExprNode) As IRValue
-            Dim containerType = TypeOfExpr(expr.Arguments(0))
-            If containerType.IsVector Then
-                Dim vecValue = EmitExpr(ctx, expr.Arguments(0))
-                Dim laneType = TypeOfExpr(expr)
-                Dim laneLiteral = DirectCast(expr.Arguments(1), IntegerLiteralExprNode)
-                Dim laneIndex = CInt(laneLiteral.Value)
-                Return EmitVectorLaneExtract(ctx, vecValue, containerType.IRType, laneType.IRType, laneIndex)
-            End If
-            Dim arrValue = EmitExpr(ctx, expr.Arguments(0))
-            Dim indexValue = EmitExpr(ctx, expr.Arguments(1))
-            Dim resultType = TypeOfExpr(expr)
-            Dim elementPointer = EmitGep(ctx, resultType.IRType, arrValue, indexValue)
-            Return EmitLoad(ctx, elementPointer, resultType.IRType)
+            Return EmitAtExpression(ctx, expr)
         End Function
 
         Private Function EmitSet(ctx As FunctionContext, expr As SetExprNode) As IRValue
-            Dim place = DirectCast(expr.Target, AtPlaceNode)
-            Dim arrValue = EmitExpr(ctx, place.Arguments(0))
-            Dim indexValue = EmitExpr(ctx, place.Arguments(1))
-            Dim arrType = TypeOfExpr(place.Arguments(0))
-            Dim elemType = arrType.ElementType
-            Dim elementPointer = EmitGep(ctx, elemType.IRType, arrValue, indexValue)
-            Dim value = EmitExpr(ctx, expr.Value)
-            EmitStore(ctx, elementPointer, elemType.IRType, value)
-            Return Nothing
+            Return EmitSetExpression(ctx, expr)
         End Function
 
         Private Function EmitLogical(ctx As FunctionContext, expr As LogicalExprNode) As IRValue

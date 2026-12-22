@@ -176,6 +176,59 @@ Namespace CodeGen
             Return fnType
         End Function
 
+        ''' <summary>Infer a lambda argument whose parameter types are determined by the calling standard-library function.</summary>
+        Friend Function InferFnArgWithParams(expr As ExprNode, paramTypes As IReadOnlyList(Of AxType), scope As InferScope, context As String) As AxType
+            Dim fn = TryCast(expr, FnExprNode)
+            Dim fnType As AxType
+            If fn IsNot Nothing Then
+                If fn.Parameters.Count <> paramTypes.Count Then
+                    Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, context & " expects a function with " & paramTypes.Count.ToString() & " parameter(s)", Nothing)
+                End If
+                Dim child As New InferScope(scope)
+                Dim seen As New HashSet(Of String)(StringComparer.Ordinal)
+                For i As Integer = 0 To fn.Parameters.Count - 1
+                    Dim p = fn.Parameters(i)
+                    Dim pt = paramTypes(i)
+                    If p.TypeAnnotation IsNot Nothing Then
+                        Dim annotated = ResolveType(p.TypeAnnotation, p.Span, "parameter '" & p.Name & "' of fn")
+                        EnsureAssignable(pt, annotated, p.Span, context)
+                    End If
+                    If Not seen.Add(p.Name) Then Fail(p.Span, DiagnosticCodes.IRUnsupported, "duplicate parameter name '" & p.Name & "'", Nothing)
+                    child.Vars(p.Name) = pt
+                Next
+                Dim bodyType = InferExprList(fn.Body, child)
+                Dim retType As AxType
+                If fn.ReturnType IsNot Nothing Then
+                    retType = ResolveType(fn.ReturnType, fn.ReturnType.Span, "return type of fn")
+                    EnsureAssignable(retType, bodyType, fn.Span, "fn body")
+                Else
+                    retType = bodyType
+                End If
+                fnType = AxType.FunctionOf(paramTypes, retType)
+                _exprTypes(fn) = fnType
+                Return fnType
+            End If
+            fnType = InferExpr(expr, scope)
+            If Not fnType.IsFunction Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, context & " requires a function argument, found " & fnType.Describe(), Nothing)
+            End If
+            If fnType.FunctionParameters.Count <> paramTypes.Count Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, context & " requires a function with " & paramTypes.Count.ToString() & " parameter(s)", Nothing)
+            End If
+            For i As Integer = 0 To paramTypes.Count - 1
+                EnsureAssignable(paramTypes(i), fnType.FunctionParameters(i), expr.Span, context & " parameter " & (i + 1).ToString())
+            Next
+            Return fnType
+        End Function
+
+        Friend Function EmitOperatorClosure(ctx As FunctionContext, opName As String, fnType As AxType) As IRValue
+            Dim key = "op:" & opName & "|" & StdTypeKey(fnType)
+            If Not _opValueSpecs.ContainsKey(key) Then
+                _opValueSpecs(key) = New StdOperatorSpec With {.OpName = opName, .FnType = fnType}
+            End If
+            Return GetValueClosure(ctx, key)
+        End Function
+
         ' -----------------------------------------------------------------
         ' Free variable analysis
         ' -----------------------------------------------------------------
