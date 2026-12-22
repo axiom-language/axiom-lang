@@ -75,7 +75,7 @@ Source files are UTF-8, but the **syntax uses only ASCII**; non-ASCII characters
 ### 2.4 Reserved Words
 
 ```
-def defn data use mod if when guard let fn loop recur for for_collect while match and or set! cond else _ as at -> true false
+def defn data use module if when guard let fn loop recur for for_collect while match and or set! cond else _ as at -> true false
 ```
 
 `_` is the wildcard, `at` is the sole indexing/access form, `->` is used only for types and signatures, and `guard` is the sole pattern-guard form (so `when` is never ambiguous). Reserved words cannot be used as identifiers.
@@ -90,7 +90,7 @@ def ::= "(" "defn" ident param* "->" type expr+ ")"     ; parameters must be ann
       | "(" "def" ident type expr ")"
       | "(" "data" Uident "(" ident* ")" ctor* ")"       ; type variable list is mandatory
       | "(" "use" modid ( "[" ident* "]" | "*" ) ")"     ; canonical import form
-      | "(" "mod" modid form* ")"
+      | "(" "module" modid form* ")"                     ; module declaration (formerly `mod`)
 param ::= "(" ident type ")"                             ; defn: annotation required
 fparam ::= ident | "(" ident type ")"                    ; fn: annotation optional
 ctor ::= Uident | "(" Uident field* ")"
@@ -104,6 +104,7 @@ type ::= Uident                                          ; Int / user types
 literal ::= number | string | char | "true" | "false" | "()"
 expr ::= literal | ident | qualid
       | "()" | "(" expr expr* ")"                        ; call (including zero-argument calls)
+      | "(" "at" expr+ ")"                               ; indexing/access expression (Ref read with one arg)
       | "(" "if" expr expr expr ")"
       | "(" "when" expr expr+ ")"                        ; returns Unit
       | "(" "let" "(" binding* ")" expr+ ")"
@@ -124,6 +125,7 @@ expr ::= literal | ident | qualid
 binding ::= "(" ident expr ")" | "(" ident type expr ")"
 clause ::= "(" pattern expr+ ")"
 pattern ::= "_" | ident | literal
+         | Uident                                        ; nullary constructor pattern (e.g. None, Nil)
          | "(" Uident pattern* ")"                       ; constructor pattern
          | "(" pattern+ ")"                              ; tuple pattern (first element not uppercase)
          | "(" "as" ident pattern ")"                    ; binding alias

@@ -59,7 +59,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 - **`-` is not allowed in value identifiers**: use `_` for multi-word names, e.g. `for_collect`, `read_int`, `push_front!`.
 - **Negative literals**: `-` immediately followed by a digit at token start (after whitespace / `(` / `[` / `{`) is a negative numeric literal: `-1`, `-1.5`, `-1e-3`, `-0xFF`. `(- 1 2)` is a call to `-`; `(- x)` is unary minus; `(- -1)` is unary minus applied to `-1`.
 - **Reserved words** (cannot be used as identifiers):
-  `def defn data use mod if when guard let fn loop recur for for_collect while match and or set! cond else _ as at -> true false`
+  `def defn data use module if when guard let fn loop recur for for_collect while match and or set! cond else _ as at -> true false`
 - **Literals**:
   - Integers `123`, `1_000`, `0xFF`, `0b1010`, `0o17`; suffixes `1i64`, `1u32`, etc.; negative `-1`; literal must fit a fixed-width suffix type (compile error otherwise).
   - Decimals `1.5`, `1e9`, `1.5e-3`; suffixes `1.0f32`, `1.0f64`.
@@ -139,7 +139,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
   (+ x y z))
 ; Anonymous functions: parameters may be inferred, or annotated
 (fn (x) (* x x))
-(fn (x Int) (y Int) -> Int (+ x y))
+(fn ((x Int) (y Int)) -> Int (+ x y))
 ```
 **Binding / shadowing rules** (violations are compile errors):
 - All names bound in overlapping scopes must be distinct: no duplicate binders in one `let`/`loop` list, no duplicate parameters, no duplicate binders in one pattern, and no shadowing of an enclosing local binding.
