@@ -1,3 +1,7 @@
 <Solution>
+  <Folder Name="/framework/">
+    <Project Path="../../GCModeller/src/runtime/sciBASIC#/Microsoft.VisualBasic.Core/src/Core.vbproj" />
+  </Folder>
+  <Project Path="Axc/Axc.vbproj" Id="9fd402be-afaf-48b3-8401-7e2cddaca2e8" />
   <Project Path="Axiom/Axiom.vbproj" />
 </Solution>
