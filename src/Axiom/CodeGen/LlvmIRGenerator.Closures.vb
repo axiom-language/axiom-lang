@@ -289,8 +289,9 @@ Namespace CodeGen
             End If
             Dim setNode = TryCast(node, SetExprNode)
             If setNode IsNot Nothing Then
-                If setNode.Target IsNot Nothing Then
-                    For Each a In setNode.Target.Arguments
+                Dim atPlace = TryCast(setNode.Target, AtPlaceNode)
+                If atPlace IsNot Nothing Then
+                    For Each a In atPlace.Arguments
                         CollectFreeVars(a, bound, free, seen)
                     Next
                 End If
@@ -476,14 +477,14 @@ Namespace CodeGen
             Dim name = "axm_fn_lambda_" & _stdLambdaCounter.ToString(CultureInfo.InvariantCulture)
             Dim parameters As New List(Of IRParameter) From {New IRParameter("env", IRType.Ptr)}
             For i As Integer = 0 To expr.Parameters.Count - 1
-                parameters.Add(New IRParameter("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
+                parameters.Add(New IRParameter("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
             Next
             Dim ctx = NewHelperFunction(name, IRType.I64, parameters.ToArray())
             ctx.PushScope()
             Dim envReg As New IRRegister("env", IRType.Ptr)
             For i As Integer = 0 To expr.Parameters.Count - 1
                 Dim pt = fnType.FunctionParameters(i)
-                Dim w = New IRRegister("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
+                Dim w = New IRRegister("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
                 Dim value = EmitFromWord(ctx, w, pt)
                 Dim slot = EmitAlloca(ctx, pt.IRType, "p")
                 EmitStore(ctx, slot, pt.IRType, value)
@@ -514,12 +515,12 @@ Namespace CodeGen
             Dim sig = _functions(funcName)
             Dim parameters As New List(Of IRParameter) From {New IRParameter("env", IRType.Ptr)}
             For i As Integer = 0 To sig.ParameterTypes.Count - 1
-                parameters.Add(New IRParameter("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
+                parameters.Add(New IRParameter("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
             Next
             Dim ctx = NewHelperFunction("axm_thunk_top_" & SanitizeName(funcName), IRType.I64, parameters.ToArray())
             Dim args As New List(Of IRValue)()
             For i As Integer = 0 To sig.ParameterTypes.Count - 1
-                Dim w = New IRRegister("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
+                Dim w = New IRRegister("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
                 args.Add(EmitFromWord(ctx, w, sig.ParameterTypes(i)))
             Next
             Dim result As IRValue = Nothing
@@ -541,12 +542,12 @@ Namespace CodeGen
             Dim fnType = spec.FnType
             Dim parameters As New List(Of IRParameter) From {New IRParameter("env", IRType.Ptr)}
             For i As Integer = 0 To fnType.FunctionParameters.Count - 1
-                parameters.Add(New IRParameter("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
+                parameters.Add(New IRParameter("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
             Next
             Dim ctx = NewHelperFunction("axm_thunk_op_" & SanitizeName(spec.OpName) & "_" & _stdHelperCounter.ToString(CultureInfo.InvariantCulture), IRType.I64, parameters.ToArray())
             Dim args As New List(Of IRValue)()
             For i As Integer = 0 To fnType.FunctionParameters.Count - 1
-                Dim w = New IRRegister("a" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
+                Dim w = New IRRegister("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
                 args.Add(EmitFromWord(ctx, w, fnType.FunctionParameters(i)))
             Next
             Dim result As IRValue
@@ -561,10 +562,10 @@ Namespace CodeGen
                         Dim bWord = EmitToWord(ctx, args(1), operand)
                         Dim irT = operand.IRType
                         Dim zero = If(irT.BitWidth = 64, CType(IRConstant.Int(0, 64), IRValue), CType(EmitCast(ctx, IRCastOp.Trunc, IRConstant.Int(0, 64), IRType.I64, irT), IRValue))
-                        Dim rem = EmitBinary(ctx, IRBinaryOp.SRem, aWord, bWord, irT)
-                        Dim needFix = EmitCompare(ctx, IRCompareOp.SLT, rem, zero, irT)
-                        Dim adjusted = EmitBinary(ctx, IRBinaryOp.[Add], rem, EmitSelect(ctx, EmitCompare(ctx, IRCompareOp.SGT, bWord, zero, irT), zero, EmitBinary(ctx, IRBinaryOp.[Sub], zero, bWord, irT), irT), irT)
-                        Dim euclidRem = EmitSelect(ctx, needFix, adjusted, rem, irT)
+                        Dim remVal = EmitBinary(ctx, IRBinaryOp.SRem, aWord, bWord, irT)
+                        Dim needFix = EmitCompare(ctx, IRCompareOp.SLT, remVal, zero, irT)
+                        Dim adjusted = EmitBinary(ctx, IRBinaryOp.[Add], remVal, EmitSelect(ctx, EmitCompare(ctx, IRCompareOp.SGT, bWord, zero, irT), zero, EmitBinary(ctx, IRBinaryOp.[Sub], zero, bWord, irT), irT), irT)
+                        Dim euclidRem = EmitSelect(ctx, needFix, adjusted, remVal, irT)
                         If wantDiv Then
                             Dim q0 = EmitBinary(ctx, IRBinaryOp.SDiv, aWord, bWord, irT)
                             Dim one = If(irT.BitWidth = 64, CType(IRConstant.Int(1, 64), IRValue), CType(EmitCast(ctx, IRCastOp.Trunc, IRConstant.Int(1, 64), IRType.I64, irT), IRValue))

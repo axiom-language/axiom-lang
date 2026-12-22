@@ -145,7 +145,7 @@ Namespace CodeGen
                     RequireStdArgCount(name, expr, 1, 1)
                     Dim t = InferExpr(expr.Arguments(0), scope)
                     If Not t.IsInteger Then Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, name & " requires an integer argument", Nothing)
-                    result = AxType.IntegerType(StdIntWidthOfConversion(name))
+                    result = AxType.IntegerType(IRType.Int(StdIntWidthOfConversion(name)))
                 Case "assert="
                     RequireStdArgCount(name, expr, 2, 2)
                     Dim a = InferExpr(expr.Arguments(0), scope)

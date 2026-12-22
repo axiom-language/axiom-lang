@@ -72,7 +72,7 @@ Namespace CodeGen
                     Return EmitCast(ctx, IRCastOp.SExt, value, t.IRType, IRType.I64)
                 Case AxKind.Bool
                     Return EmitCast(ctx, IRCastOp.ZExt, value, IRType.I1, IRType.I64)
-                Case AxKind.Char, AxKind.Ordering
+                Case AxKind.CharValue, AxKind.Ordering
                     Return EmitCast(ctx, IRCastOp.ZExt, value, IRType.I32, IRType.I64)
                 Case AxKind.Float
                     If t.IRType.Kind = IRTypeKind.Float32 Then
@@ -97,7 +97,7 @@ Namespace CodeGen
                     Return EmitCast(ctx, IRCastOp.Trunc, word, IRType.I64, t.IRType)
                 Case AxKind.Bool
                     Return EmitCast(ctx, IRCastOp.Trunc, word, IRType.I64, IRType.I1)
-                Case AxKind.Char, AxKind.Ordering
+                Case AxKind.CharValue, AxKind.Ordering
                     Return EmitCast(ctx, IRCastOp.Trunc, word, IRType.I64, IRType.I32)
                 Case AxKind.Float
                     If t.IRType.Kind = IRTypeKind.Float32 Then
@@ -226,7 +226,7 @@ Namespace CodeGen
                     Return CallRuntime(ctx, "axm_cmp_i64", IRType.I32, wa, wb)
                 Case AxKind.Bool
                     Return CallRuntime(ctx, "axm_cmp_bool", IRType.I32, wa, wb)
-                Case AxKind.Char
+                Case AxKind.CharValue
                     Dim ca = EmitCast(ctx, IRCastOp.Trunc, wa, IRType.I64, IRType.I32)
                     Dim cb = EmitCast(ctx, IRCastOp.Trunc, wb, IRType.I64, IRType.I32)
                     Return CallRuntime(ctx, "axm_cmp_char", IRType.I32, ca, cb)
@@ -288,7 +288,7 @@ Namespace CodeGen
 
         Private Function EmitEqWords(ctx As FunctionContext, wa As IRValue, wb As IRValue, t As AxType) As IRValue
             Select Case t.Kind
-                Case AxKind.IntValue, AxKind.Bool, AxKind.Char, AxKind.Ordering
+                Case AxKind.IntValue, AxKind.Bool, AxKind.CharValue, AxKind.Ordering
                     Return EmitCompare(ctx, IRCompareOp.EQ, wa, wb, IRType.I64)
                 Case AxKind.Float
                     Dim fa = EmitFromWord(ctx, wa, t)
@@ -373,7 +373,7 @@ Namespace CodeGen
                     Dim falseStr = New IRGlobalRef(GetStringGlobal("false"), IRType.Ptr)
                     Dim chosen = EmitSelect(ctx, cond, trueStr, falseStr, IRType.Ptr)
                     CallRuntimeVoid(ctx, "axm_sb_add_str", sb, chosen)
-                Case AxKind.Char
+                Case AxKind.CharValue
                     Dim cp = EmitCast(ctx, IRCastOp.Trunc, word, IRType.I64, IRType.I32)
                     CallRuntimeVoid(ctx, "axm_sb_add_char", sb, cp)
                 Case AxKind.Ordering
@@ -486,7 +486,7 @@ Namespace CodeGen
             Dim codeName As String = Nothing
             If Not _stdThunks.TryGetValue(target, codeName) Then
                 If target.StartsWith("op:", StringComparison.Ordinal) Then
-                    codeName = EmitOperatorThunk(target.Substring(3))
+                    codeName = EmitOperatorThunk(target)
                 ElseIf target.StartsWith("top:", StringComparison.Ordinal) Then
                     codeName = EmitTopLevelThunk(target.Substring(4))
                 Else

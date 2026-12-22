@@ -1847,3 +1847,141 @@ AXM_EXPORT void* axm_str_chars(const char* s) {
     }
     return v;
 }
+
+/* ------------------------------------------------------------------ */
+/* Matrix helpers (Vec of Vec of words)                                 */
+/* ------------------------------------------------------------------ */
+
+AXM_EXPORT void* axm_mat_new(int64_t n, int64_t m, int64_t word) {
+    if (n < 0 || m < 0) axm_trap("mat: negative dimension");
+    AxVec* outer = (AxVec*)axm_vec_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        AxVec* row = (AxVec*)axm_vec_fill(m, word);
+        axm_vec_push(outer, (int64_t)(uintptr_t)row);
+    }
+    return outer;
+}
+
+AXM_EXPORT void* axm_mat_transpose(void* pm) {
+    AxVec* m = (AxVec*)pm;
+    int64_t n = m->len;
+    int64_t cols = -1;
+    for (int64_t i = 0; i < n; ++i) {
+        AxVec* row = (AxVec*)(uintptr_t)m->data[i];
+        if (!row) axm_trap("transpose: null row");
+        if (cols < 0) cols = row->len;
+        else if (row->len != cols) axm_trap("transpose: rows must have equal length");
+    }
+    if (cols < 0) cols = 0;
+    AxVec* r = (AxVec*)axm_vec_new(cols);
+    for (int64_t c = 0; c < cols; ++c) {
+        AxVec* row = (AxVec*)axm_vec_new(n);
+        for (int64_t i = 0; i < n; ++i) {
+            AxVec* src = (AxVec*)(uintptr_t)m->data[i];
+            axm_vec_push(row, src->data[c]);
+        }
+        axm_vec_push(r, (int64_t)(uintptr_t)row);
+    }
+    return r;
+}
+
+AXM_EXPORT void* axm_mat_identity(int64_t n, int64_t zeroWord, int64_t oneWord) {
+    if (n < 0) axm_trap("identity: negative dimension");
+    AxVec* outer = (AxVec*)axm_vec_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        AxVec* row = (AxVec*)axm_vec_fill(n, zeroWord);
+        row->data[i] = oneWord;
+        axm_vec_push(outer, (int64_t)(uintptr_t)row);
+    }
+    return outer;
+}
+
+static void mat_dims(void* pm, int64_t* rows, int64_t* cols) {
+    AxVec* m = (AxVec*)pm;
+    *rows = m->len;
+    if (m->len == 0) { *cols = 0; return; }
+    AxVec* first = (AxVec*)(uintptr_t)m->data[0];
+    if (!first) axm_trap("matrix has null row");
+    *cols = first->len;
+    for (int64_t i = 1; i < m->len; ++i) {
+        AxVec* row = (AxVec*)(uintptr_t)m->data[i];
+        if (!row || row->len != *cols) axm_trap("matrix rows must have equal length");
+    }
+}
+
+AXM_EXPORT void* axm_matmul_i64(void* pa, void* pb) {
+    int64_t an, am, bn, bm;
+    mat_dims(pa, &an, &am);
+    mat_dims(pb, &bn, &bm);
+    if (am != bn) axm_trap("matmul: inner dimensions do not match");
+    AxVec* a = (AxVec*)pa;
+    AxVec* b = (AxVec*)pb;
+    AxVec* r = (AxVec*)axm_mat_new(an, bm, 0);
+    for (int64_t i = 0; i < an; ++i) {
+        AxVec* ai = (AxVec*)(uintptr_t)a->data[i];
+        AxVec* ri = (AxVec*)(uintptr_t)r->data[i];
+        for (int64_t j = 0; j < bm; ++j) {
+            uint64_t sum = 0;
+            for (int64_t k = 0; k < am; ++k) {
+                AxVec* bk = (AxVec*)(uintptr_t)b->data[k];
+                sum += (uint64_t)ai->data[k] * (uint64_t)bk->data[j];
+            }
+            ri->data[j] = (int64_t)sum;
+        }
+    }
+    return r;
+}
+
+AXM_EXPORT void* axm_matmul_f64(void* pa, void* pb) {
+    int64_t an, am, bn, bm;
+    mat_dims(pa, &an, &am);
+    mat_dims(pb, &bn, &bm);
+    if (am != bn) axm_trap("matmul: inner dimensions do not match");
+    AxVec* a = (AxVec*)pa;
+    AxVec* b = (AxVec*)pb;
+    AxVec* r = (AxVec*)axm_mat_new(an, bm, 0);
+    for (int64_t i = 0; i < an; ++i) {
+        AxVec* ai = (AxVec*)(uintptr_t)a->data[i];
+        AxVec* ri = (AxVec*)(uintptr_t)r->data[i];
+        for (int64_t j = 0; j < bm; ++j) {
+            double sum = 0.0;
+            for (int64_t k = 0; k < am; ++k) {
+                AxVec* bk = (AxVec*)(uintptr_t)b->data[k];
+                double x, y;
+                memcpy(&x, &ai->data[k], sizeof(x));
+                memcpy(&y, &bk->data[j], sizeof(y));
+                sum += x * y;
+            }
+            ri->data[j] = 0;
+            memcpy(&ri->data[j], &sum, sizeof(sum));
+        }
+    }
+    return r;
+}
+
+static void* matpow_common(void* pa, int64_t e, int isF64, int64_t zeroWord, int64_t oneWord) {
+    if (e < 0) axm_trap("matpow: negative exponent");
+    int64_t n, m;
+    mat_dims(pa, &n, &m);
+    if (n != m) axm_trap("matpow: matrix must be square");
+    void* result = axm_mat_identity(n, zeroWord, oneWord);
+    void* base = pa;
+    int64_t exp = e;
+    while (exp > 0) {
+        if (exp & 1) result = isF64 ? axm_matmul_f64(result, base) : axm_matmul_i64(result, base);
+        exp >>= 1;
+        if (exp > 0) base = isF64 ? axm_matmul_f64(base, base) : axm_matmul_i64(base, base);
+    }
+    return result;
+}
+
+AXM_EXPORT void* axm_matpow_i64(void* pa, int64_t e) {
+    return matpow_common(pa, e, 0, 0, 1);
+}
+
+AXM_EXPORT void* axm_matpow_f64(void* pa, int64_t e) {
+    int64_t zeroBits = 0, oneBits = 0;
+    double one = 1.0;
+    memcpy(&oneBits, &one, sizeof(oneBits));
+    return matpow_common(pa, e, 1, zeroBits, oneBits);
+}

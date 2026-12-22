@@ -19,33 +19,33 @@ Namespace CodeGen
         Float
         Str
         ArrayValue
-        ''' <summary>Fixed-width SIMD vector mapped to LLVM <c>&lt;N x T&gt;</c> (lane type may be Bool for masks).</summary>
+        ' Fixed-width SIMD vector mapped to LLVM <c>&lt;N x T&gt;</c> (lane type may be Bool for masks). 
         VectorValue
-        ''' <summary>Unicode scalar value (32-bit code point).</summary>
-        Char
-        ''' <summary>Ordering result Lt=0 / Eq=1 / Gt=2 (32-bit tag).</summary>
+        ' Unicode scalar value (32-bit code point). 
+        CharValue
+        ' Ordering result Lt=0 / Eq=1 / Gt=2 (32-bit tag). 
         Ordering
-        ''' <summary>Dynamic mutable vector (runtime AxVec*), used by the standard library (Vec T).</summary>
+        ' Dynamic mutable vector (runtime AxVec*), used by the standard library (Vec T). 
         VecValue
-        ''' <summary>Boxed optional value (runtime AxOpt*; None is a null pointer).</summary>
+        ' Boxed optional value (runtime AxOpt*; None is a null pointer). 
         OptValue
-        ''' <summary>Boxed result value Ok/Err (runtime AxRes*).</summary>
+        ' Boxed result value Ok/Err (runtime AxRes*). 
         ResValue
-        ''' <summary>Immutable singly linked list (runtime AxCons*; Nil is a null pointer).</summary>
+        ' Immutable singly linked list (runtime AxCons*; Nil is a null pointer). 
         ListValue
-        ''' <summary>Ordered mutable set (runtime AxSet*).</summary>
+        ' Ordered mutable set (runtime AxSet*). 
         SetValue
-        ''' <summary>Ordered mutable map (runtime AxMap*).</summary>
+        ' Ordered mutable map (runtime AxMap*). 
         MapValue
-        ''' <summary>Mutable single-cell reference (runtime AxRef*).</summary>
+        ' Mutable single-cell reference (runtime AxRef*). 
         RefValue
-        ''' <summary>Heap allocated tuple (runtime AxTuple*).</summary>
+        ' Heap allocated tuple (runtime AxTuple*). 
         TupleValue
-        ''' <summary>First-class function / closure pointer (uniform word ABI).</summary>
+        ' First-class function / closure pointer (uniform word ABI). 
         FunctionValue
-        ''' <summary>Opaque standard-library handle (Dsu, Heap, Deque, SegTree, Fenwick, Graph, Rng).</summary>
+        ' Opaque standard-library handle (Dsu, Heap, Deque, SegTree, Fenwick, Graph, Rng). 
         HandleValue
-        ''' <summary>Immutable byte string handle.</summary>
+        ' Immutable byte string handle. 
         BytesValue
     End Enum
 
@@ -55,7 +55,7 @@ Namespace CodeGen
         Public Shared ReadOnly BottomType As New AxType(AxKind.Bottom, IRType.Void)
         Public Shared ReadOnly BoolType As New AxType(AxKind.Bool, IRType.I1)
         Public Shared ReadOnly StrType As New AxType(AxKind.Str, IRType.Ptr)
-        Public Shared ReadOnly CharType As New AxType(AxKind.Char, IRType.I32)
+        Public Shared ReadOnly CharType As New AxType(AxKind.CharValue, IRType.I32)
         Public Shared ReadOnly OrderingType As New AxType(AxKind.Ordering, IRType.I32)
         Public Shared ReadOnly BytesType As New AxType(AxKind.BytesValue, IRType.Ptr)
 
@@ -234,7 +234,7 @@ Namespace CodeGen
 
         Public ReadOnly Property IsChar As Boolean
             Get
-                Return Kind = AxKind.Char
+                Return Kind = AxKind.CharValue
             End Get
         End Property
 
@@ -368,7 +368,7 @@ Namespace CodeGen
                     Return "Bool"
                 Case AxKind.Str
                     Return "Str"
-                Case AxKind.Char
+                Case AxKind.CharValue
                     Return "Char"
                 Case AxKind.Ordering
                     Return "Ordering"
