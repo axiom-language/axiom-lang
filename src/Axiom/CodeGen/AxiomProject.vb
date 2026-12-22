@@ -28,6 +28,9 @@ Namespace CodeGen
         Public Property InteropModule As String = String.Empty
         Public Property InteropFile As String = String.Empty
         Public Property GenerateInterop As Boolean = True
+        ''' <summary>Generate a C/C++ header for exported functions (default true for library/staticLibrary projects).</summary>
+        Public Property GenerateHeader As Boolean = True
+        Public Property HeaderFile As String = String.Empty
         Public Property TargetTriple As String = "x86_64-pc-windows-msvc"
         Public Property LlvmBinDir As String = Nothing
         Public Property Sources As New List(Of String)()
@@ -60,6 +63,11 @@ Namespace CodeGen
         Public Function ResolveInteropFile() As String
             If Not String.IsNullOrWhiteSpace(InteropFile) Then Return ResolveProjectPath(InteropFile)
             Return Path.Combine(ResolveOutputDirectory(), InteropModule & ".vb")
+        End Function
+
+        Public Function ResolveHeaderFile() As String
+            If Not String.IsNullOrWhiteSpace(HeaderFile) Then Return ResolveProjectPath(HeaderFile)
+            Return Path.Combine(ResolveOutputDirectory(), OutputName & ".h")
         End Function
 
         Public Function GetDllFileName() As String
@@ -197,6 +205,7 @@ Namespace CodeGen
                 .OutputName = ReadString(root, Nothing, "outputName", Nothing),
                 .OutputDirectory = If(ReadString(root, Nothing, "outputDirectory", Nothing), "bin"),
                 .GenerateInterop = ReadBool(root, Nothing, "generateInterop", canonicalOutputType = "library"),
+                .GenerateHeader = ReadBool(root, Nothing, "generateHeader", True),
                 .TargetTriple = If(ReadString(root, Nothing, "targetTriple", Nothing), "x86_64-pc-windows-msvc"),
                 .LlvmBinDir = ReadString(root, Nothing, "llvmBinDir", Nothing)
             }
@@ -231,6 +240,11 @@ Namespace CodeGen
             project.InteropFile = ReadString(root, None, "interopFile", Nothing)
             If String.IsNullOrWhiteSpace(project.InteropFile) Then
                 project.InteropFile = String.Empty
+            End If
+
+            project.HeaderFile = ReadString(root, None, "headerFile", Nothing)
+            If String.IsNullOrWhiteSpace(project.HeaderFile) Then
+                project.HeaderFile = String.Empty
             End If
 
             ' Sources / include globs.
