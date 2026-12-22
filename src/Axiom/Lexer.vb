@@ -632,6 +632,9 @@ Namespace Syntax
 
             If Not isTypeName AndAlso _pos < _source.Length AndAlso (Peek(0) = "!"c OrElse Peek(0) = "?"c) Then
                 sb.Append(AdvanceChar())
+            ElseIf Not isTypeName AndAlso _pos < _source.Length AndAlso Peek(0) = "="c AndAlso Not (_pos + 1 < _source.Length AndAlso Peek(1) = "="c) Then
+                ' standard-library names such as assert=
+                sb.Append(AdvanceChar())
             End If
 
             Dim baseText = sb.ToString()
@@ -658,6 +661,8 @@ Namespace Syntax
                             memberSb.Append(AdvanceChar())
                         End While
                         If _pos < _source.Length AndAlso (Peek(0) = "!"c OrElse Peek(0) = "?"c) Then
+                            memberSb.Append(AdvanceChar())
+                        ElseIf _pos < _source.Length AndAlso Peek(0) = "="c Then
                             memberSb.Append(AdvanceChar())
                         End If
                     ElseIf IsUpperAscii(mc) Then

@@ -1985,3 +1985,558 @@ AXM_EXPORT void* axm_matpow_f64(void* pa, int64_t e) {
     memcpy(&oneBits, &one, sizeof(oneBits));
     return matpow_common(pa, e, 1, zeroBits, oneBits);
 }
+
+AXM_EXPORT int64_t axm_opt_get_or(void* box, int64_t def) {
+    return box ? *(int64_t*)box : def;
+}
+
+AXM_EXPORT int64_t axm_res_val_or(void* p, int64_t def) {
+    return p ? ((AxRes*)p)->val : def;
+}
+
+AXM_EXPORT int64_t axm_list_head_or(void* p, int64_t def) {
+    return p ? ((AxCons*)p)->head : def;
+}
+
+AXM_EXPORT void* axm_list_tail_or(void* p, void* def) {
+    return p ? (void*)((AxCons*)p)->tail : def;
+}
+
+/* ------------------------------------------------------------------ */
+/* algo module: Dsu, Heap, Deque, SegTree, Fenwick, Graph               */
+/* ------------------------------------------------------------------ */
+
+typedef struct { int64_t n; int64_t* parent; int64_t* size; } AxDsu;
+
+AXM_EXPORT void* axm_dsu_new(int64_t n) {
+    if (n < 0) axm_trap("dsu: negative size");
+    AxDsu* d = (AxDsu*)axm_alloc(sizeof(AxDsu));
+    d->n = n;
+    d->parent = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    d->size = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < n; ++i) { d->parent[i] = i; d->size[i] = 1; }
+    return d;
+}
+
+static int64_t dsu_find_root(AxDsu* d, int64_t x) {
+    if (!d || x < 0 || x >= d->n) axm_trap("dsu: index out of range");
+    int64_t r = x;
+    while (d->parent[r] != r) r = d->parent[r];
+    while (d->parent[x] != x) {
+        int64_t nxt = d->parent[x];
+        d->parent[x] = r;
+        x = nxt;
+    }
+    return r;
+}
+
+AXM_EXPORT int64_t axm_dsu_find(void* p, int64_t x) {
+    return dsu_find_root((AxDsu*)p, x);
+}
+
+AXM_EXPORT int64_t axm_dsu_union(void* p, int64_t a, int64_t b) {
+    AxDsu* d = (AxDsu*)p;
+    int64_t ra = dsu_find_root(d, a);
+    int64_t rb = dsu_find_root(d, b);
+    if (ra == rb) return 0;
+    if (d->size[ra] < d->size[rb]) { int64_t tmp = ra; ra = rb; rb = tmp; }
+    d->parent[rb] = ra;
+    d->size[ra] += d->size[rb];
+    return 1;
+}
+
+typedef struct { int64_t len, cap; int64_t* data; void* cmp; } AxHeap;
+
+AXM_EXPORT void* axm_heap_new(void* cmp) {
+    AxHeap* h = (AxHeap*)axm_alloc(sizeof(AxHeap));
+    h->cmp = cmp;
+    return h;
+}
+
+static void heap_reserve(AxHeap* h, int64_t need) {
+    if (need <= h->cap) return;
+    int64_t cap = h->cap ? h->cap : 8;
+    while (cap < need) cap *= 2;
+    h->data = (int64_t*)axm_realloc(h->data, cap * (int64_t)sizeof(int64_t));
+    h->cap = cap;
+}
+
+AXM_EXPORT void axm_heap_push(void* p, int64_t v) {
+    AxHeap* h = (AxHeap*)p;
+    heap_reserve(h, h->len + 1);
+    int64_t i = h->len++;
+    h->data[i] = v;
+    while (i > 0) {
+        int64_t par = (i - 1) / 2;
+        if (call2(h->cmp, h->data[i], h->data[par]) != 0) break; /* not Lt */
+        int64_t t = h->data[i]; h->data[i] = h->data[par]; h->data[par] = t;
+        i = par;
+    }
+}
+
+AXM_EXPORT int64_t axm_heap_pop(void* p) {
+    AxHeap* h = (AxHeap*)p;
+    if (h->len == 0) axm_trap("heap_pop!: empty heap");
+    int64_t top = h->data[0];
+    h->len--;
+    if (h->len > 0) {
+        h->data[0] = h->data[h->len];
+        int64_t i = 0;
+        for (;;) {
+            int64_t l = 2 * i + 1, r = 2 * i + 2, best = i;
+            if (l < h->len && call2(h->cmp, h->data[l], h->data[best]) == 0) best = l;
+            if (r < h->len && call2(h->cmp, h->data[r], h->data[best]) == 0) best = r;
+            if (best == i) break;
+            int64_t t = h->data[i]; h->data[i] = h->data[best]; h->data[best] = t;
+            i = best;
+        }
+    }
+    return top;
+}
+
+AXM_EXPORT int64_t axm_heap_peek(void* p) {
+    AxHeap* h = (AxHeap*)p;
+    if (h->len == 0) axm_trap("heap_peek: empty heap");
+    return h->data[0];
+}
+
+AXM_EXPORT int64_t axm_heap_len(void* p) { return p ? ((AxHeap*)p)->len : 0; }
+AXM_EXPORT void axm_heap_clear(void* p) { ((AxHeap*)p)->len = 0; }
+
+typedef struct { int64_t len, cap, head; int64_t* data; } AxDeque;
+
+AXM_EXPORT void* axm_deque_new(void) {
+    return axm_alloc(sizeof(AxDeque));
+}
+
+static void deque_reserve(AxDeque* d, int64_t need) {
+    if (need <= d->cap) return;
+    int64_t cap = d->cap ? d->cap : 8;
+    while (cap < need) cap *= 2;
+    int64_t* nd = (int64_t*)axm_alloc(cap * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < d->len; ++i) nd[i] = d->data[(d->head + i) % d->cap];
+    d->data = nd;
+    d->cap = cap;
+    d->head = 0;
+}
+
+AXM_EXPORT void axm_deque_push_front(void* p, int64_t v) {
+    AxDeque* d = (AxDeque*)p;
+    deque_reserve(d, d->len + 1);
+    d->head = (d->head - 1 + d->cap) % d->cap;
+    d->data[d->head] = v;
+    d->len++;
+}
+
+AXM_EXPORT void axm_deque_push_back(void* p, int64_t v) {
+    AxDeque* d = (AxDeque*)p;
+    deque_reserve(d, d->len + 1);
+    d->data[(d->head + d->len) % d->cap] = v;
+    d->len++;
+}
+
+AXM_EXPORT void* axm_deque_pop_front(void* p) {
+    AxDeque* d = (AxDeque*)p;
+    if (d->len == 0) return NULL;
+    int64_t v = d->data[d->head];
+    d->head = (d->head + 1) % d->cap;
+    d->len--;
+    return axm_opt_some(v);
+}
+
+AXM_EXPORT void* axm_deque_pop_back(void* p) {
+    AxDeque* d = (AxDeque*)p;
+    if (d->len == 0) return NULL;
+    int64_t idx = (d->head + d->len - 1) % d->cap;
+    int64_t v = d->data[idx];
+    d->len--;
+    return axm_opt_some(v);
+}
+
+AXM_EXPORT int64_t axm_deque_len(void* p) { return p ? ((AxDeque*)p)->len : 0; }
+AXM_EXPORT void axm_deque_clear(void* p) { AxDeque* d = (AxDeque*)p; d->len = 0; d->head = 0; }
+
+typedef struct { int64_t n, size; int64_t* tree; void* op; int64_t identity; } AxSegTree;
+
+AXM_EXPORT void* axm_segtree_new(int64_t n, void* op, int64_t identity) {
+    if (n < 0) axm_trap("segtree: negative size");
+    AxSegTree* st = (AxSegTree*)axm_alloc(sizeof(AxSegTree));
+    st->n = n; st->op = op; st->identity = identity;
+    int64_t size = 1;
+    while (size < n) size <<= 1;
+    st->size = size;
+    st->tree = (int64_t*)axm_alloc((2 * size) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < 2 * size; ++i) st->tree[i] = identity;
+    return st;
+}
+
+AXM_EXPORT void axm_segtree_set(void* p, int64_t i, int64_t v) {
+    AxSegTree* st = (AxSegTree*)p;
+    if (i < 0 || i >= st->n) axm_trap("segtree_set!: index out of range");
+    int64_t idx = st->size + i;
+    st->tree[idx] = v;
+    while (idx > 1) {
+        idx >>= 1;
+        st->tree[idx] = call2(st->op, st->tree[2 * idx], st->tree[2 * idx + 1]);
+    }
+}
+
+AXM_EXPORT int64_t axm_segtree_fold(void* p, int64_t l, int64_t r) {
+    AxSegTree* st = (AxSegTree*)p;
+    if (l < 0 || l > r || r > st->n) axm_trap("segtree_fold: invalid range");
+    int64_t left = st->identity, right = st->identity;
+    int64_t a = l + st->size, b = r + st->size;
+    while (a < b) {
+        if (a & 1) left = call2(st->op, left, st->tree[a++]);
+        if (b & 1) right = call2(st->op, st->tree[--b], right);
+        a >>= 1; b >>= 1;
+    }
+    return call2(st->op, left, right);
+}
+
+typedef struct { int64_t n; int64_t* tree; } AxFenwick;
+
+AXM_EXPORT void* axm_fenwick_new(int64_t n) {
+    if (n < 0) axm_trap("fenwick: negative size");
+    AxFenwick* f = (AxFenwick*)axm_alloc(sizeof(AxFenwick));
+    f->n = n;
+    f->tree = (int64_t*)axm_alloc((n + 1) * (int64_t)sizeof(int64_t));
+    return f;
+}
+
+AXM_EXPORT void axm_bit_add_i64(void* p, int64_t i, int64_t delta) {
+    AxFenwick* f = (AxFenwick*)p;
+    if (i < 0 || i >= f->n) axm_trap("bit_add!: index out of range");
+    for (int64_t j = i + 1; j <= f->n; j += (j & -j)) f->tree[j] += delta;
+}
+
+AXM_EXPORT int64_t axm_bit_sum_i64(void* p, int64_t i) {
+    AxFenwick* f = (AxFenwick*)p;
+    if (i < 0 || i > f->n) axm_trap("bit_sum: index out of range");
+    int64_t s = 0;
+    for (int64_t j = i; j > 0; j -= (j & -j)) s += f->tree[j];
+    return s;
+}
+
+AXM_EXPORT void axm_bit_add_f64(void* p, int64_t i, int64_t deltaBits) {
+    AxFenwick* f = (AxFenwick*)p;
+    if (i < 0 || i >= f->n) axm_trap("bit_add!: index out of range");
+    double delta;
+    memcpy(&delta, &deltaBits, sizeof(delta));
+    for (int64_t j = i + 1; j <= f->n; j += (j & -j)) {
+        double cur;
+        memcpy(&cur, &f->tree[j], sizeof(cur));
+        cur += delta;
+        memcpy(&f->tree[j], &cur, sizeof(cur));
+    }
+}
+
+AXM_EXPORT int64_t axm_bit_sum_f64(void* p, int64_t i) {
+    AxFenwick* f = (AxFenwick*)p;
+    if (i < 0 || i > f->n) axm_trap("bit_sum: index out of range");
+    double s = 0.0;
+    for (int64_t j = i; j > 0; j -= (j & -j)) {
+        double cur;
+        memcpy(&cur, &f->tree[j], sizeof(cur));
+        s += cur;
+    }
+    int64_t bits;
+    memcpy(&bits, &s, sizeof(bits));
+    return bits;
+}
+
+/* Graph: adjacency matrix of Int weights; INT64_MIN = no edge */
+#define AXM_NO_EDGE INT64_MIN
+typedef struct { int64_t n; int64_t* w; } AxGraph;
+
+AXM_EXPORT void* axm_graph_new(int64_t n) {
+    if (n < 0) axm_trap("graph: negative vertex count");
+    AxGraph* g = (AxGraph*)axm_alloc(sizeof(AxGraph));
+    g->n = n;
+    g->w = (int64_t*)axm_alloc((n > 0 ? n * n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < n * n; ++i) g->w[i] = AXM_NO_EDGE;
+    return g;
+}
+
+AXM_EXPORT void axm_graph_set_edge(void* p, int64_t u, int64_t v, int64_t w) {
+    AxGraph* g = (AxGraph*)p;
+    if (u < 0 || u >= g->n || v < 0 || v >= g->n) axm_trap("add_edge!: vertex out of range");
+    g->w[u * g->n + v] = w;
+}
+
+static int64_t graph_edge(AxGraph* g, int64_t u, int64_t v) {
+    return g->w[u * g->n + v];
+}
+
+AXM_EXPORT void* axm_bfs(void* p, int64_t s) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    if (s < 0 || s >= n) axm_trap("bfs: source out of range");
+    AxVec* dist = (AxVec*)axm_vec_fill(n, -1);
+    AxVec* q = (AxVec*)axm_vec_new(n);
+    dist->data[s] = 0;
+    axm_vec_push(q, s);
+    int64_t qi = 0;
+    while (qi < q->len) {
+        int64_t u = q->data[qi++];
+        for (int64_t v = 0; v < n; ++v) {
+            if (graph_edge(g, u, v) != AXM_NO_EDGE && dist->data[v] == -1) {
+                dist->data[v] = dist->data[u] + 1;
+                axm_vec_push(q, v);
+            }
+        }
+    }
+    return dist;
+}
+
+AXM_EXPORT void* axm_dfs(void* p, int64_t s) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    if (s < 0 || s >= n) axm_trap("dfs: source out of range");
+    char* seen = (char*)axm_alloc(n > 0 ? n : 1);
+    AxVec* stack = (AxVec*)axm_vec_new(n);
+    AxVec* res = (AxVec*)axm_vec_new(0);
+    axm_vec_push(stack, s);
+    while (stack->len > 0) {
+        int64_t u = stack->data[--stack->len];
+        if (seen[u]) continue;
+        seen[u] = 1;
+        axm_vec_push(res, u);
+        for (int64_t v = n - 1; v >= 0; --v) {
+            if (graph_edge(g, u, v) != AXM_NO_EDGE && !seen[v]) axm_vec_push(stack, v);
+        }
+    }
+    return res;
+}
+
+static void graph_check_no_negative(AxGraph* g) {
+    for (int64_t i = 0; i < g->n * g->n; ++i) {
+        if (g->w[i] != AXM_NO_EDGE && g->w[i] < 0) axm_trap("dijkstra: graph has a negative-weight edge");
+    }
+}
+
+AXM_EXPORT void* axm_dijkstra(void* p, int64_t s) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    if (s < 0 || s >= n) axm_trap("dijkstra: source out of range");
+    graph_check_no_negative(g);
+    const int64_t INF = INT64_MAX;
+    int64_t* dist = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    char* used = (char*)axm_alloc(n > 0 ? n : 1);
+    for (int64_t i = 0; i < n; ++i) dist[i] = INF;
+    dist[s] = 0;
+    for (int64_t it = 0; it < n; ++it) {
+        int64_t u = -1;
+        for (int64_t i = 0; i < n; ++i) {
+            if (!used[i] && dist[i] != INF && (u < 0 || dist[i] < dist[u])) u = i;
+        }
+        if (u < 0) break;
+        used[u] = 1;
+        for (int64_t v = 0; v < n; ++v) {
+            int64_t w = graph_edge(g, u, v);
+            if (w != AXM_NO_EDGE && dist[u] + w < dist[v]) dist[v] = dist[u] + w;
+        }
+    }
+    AxVec* res = (AxVec*)axm_vec_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        if (dist[i] == INF) res->data[i] = 0;
+        else res->data[i] = (int64_t)(uintptr_t)axm_opt_some(dist[i]);
+    }
+    res->len = n;
+    return res;
+}
+
+AXM_EXPORT void* axm_bellman_ford(void* p, int64_t s) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    if (s < 0 || s >= n) axm_trap("bellman_ford: source out of range");
+    const int64_t INF = INT64_MAX;
+    int64_t* dist = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < n; ++i) dist[i] = INF;
+    dist[s] = 0;
+    for (int64_t it = 0; it < n - 1; ++it) {
+        int changed = 0;
+        for (int64_t u = 0; u < n; ++u) {
+            if (dist[u] == INF) continue;
+            for (int64_t v = 0; v < n; ++v) {
+                int64_t w = graph_edge(g, u, v);
+                if (w != AXM_NO_EDGE && dist[u] + w < dist[v]) { dist[v] = dist[u] + w; changed = 1; }
+            }
+        }
+        if (!changed) break;
+    }
+    for (int64_t u = 0; u < n; ++u) {
+        if (dist[u] == INF) continue;
+        for (int64_t v = 0; v < n; ++v) {
+            int64_t w = graph_edge(g, u, v);
+            if (w != AXM_NO_EDGE && dist[u] + w < dist[v]) return NULL;
+        }
+    }
+    AxVec* res = (AxVec*)axm_vec_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        res->data[i] = (dist[i] == INF) ? 0 : (int64_t)(uintptr_t)axm_opt_some(dist[i]);
+    }
+    res->len = n;
+    return axm_opt_some((int64_t)(uintptr_t)res);
+}
+
+AXM_EXPORT void* axm_floyd(void* p) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    const int64_t INF = INT64_MAX;
+    int64_t* d = (int64_t*)axm_alloc((n > 0 ? n * n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            if (i == j) d[i * n + j] = 0;
+            else {
+                int64_t w = graph_edge(g, i, j);
+                d[i * n + j] = (w == AXM_NO_EDGE) ? INF : w;
+            }
+        }
+    }
+    for (int64_t k = 0; k < n; ++k) {
+        for (int64_t i = 0; i < n; ++i) {
+            if (d[i * n + k] == INF) continue;
+            for (int64_t j = 0; j < n; ++j) {
+                if (d[k * n + j] == INF) continue;
+                int64_t cand = d[i * n + k] + d[k * n + j];
+                if (cand < d[i * n + j]) d[i * n + j] = cand;
+            }
+        }
+    }
+    for (int64_t i = 0; i < n; ++i) if (d[i * n + i] < 0) return NULL;
+    AxVec* outer = (AxVec*)axm_vec_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        AxVec* row = (AxVec*)axm_vec_new(n);
+        for (int64_t j = 0; j < n; ++j) {
+            row->data[j] = (d[i * n + j] == INF) ? 0 : (int64_t)(uintptr_t)axm_opt_some(d[i * n + j]);
+        }
+        row->len = n;
+        axm_vec_push(outer, (int64_t)(uintptr_t)row);
+    }
+    return axm_opt_some((int64_t)(uintptr_t)outer);
+}
+
+AXM_EXPORT void* axm_topo_sort(void* p) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    int64_t* indeg = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t u = 0; u < n; ++u)
+        for (int64_t v = 0; v < n; ++v)
+            if (graph_edge(g, u, v) != AXM_NO_EDGE) indeg[v]++;
+    char* done = (char*)axm_alloc(n > 0 ? n : 1);
+    AxVec* res = (AxVec*)axm_vec_new(0);
+    for (int64_t it = 0; it < n; ++it) {
+        int64_t pick = -1;
+        for (int64_t v = 0; v < n; ++v) {
+            if (!done[v] && indeg[v] == 0) { pick = v; break; }
+        }
+        if (pick < 0) return NULL;
+        done[pick] = 1;
+        axm_vec_push(res, pick);
+        for (int64_t v = 0; v < n; ++v)
+            if (graph_edge(g, pick, v) != AXM_NO_EDGE) indeg[v]--;
+    }
+    return axm_opt_some((int64_t)(uintptr_t)res);
+}
+
+static int cmp_i64_asc(const void* a, const void* b) {
+    int64_t x = *(const int64_t*)a, y = *(const int64_t*)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+AXM_EXPORT void* axm_scc(void* p) {
+    AxGraph* g = (AxGraph*)p;
+    int64_t n = g->n;
+    char* seen = (char*)axm_alloc(n > 0 ? n : 1);
+    int64_t* order = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    int64_t olen = 0;
+    int64_t* su = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    int64_t* sn = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t s = 0; s < n; ++s) {
+        if (seen[s]) continue;
+        int64_t top = 0;
+        su[0] = s; sn[0] = 0; top = 1; seen[s] = 1;
+        while (top > 0) {
+            int64_t u = su[top - 1];
+            int64_t v = sn[top - 1];
+            while (v < n && !(graph_edge(g, u, v) != AXM_NO_EDGE && !seen[v])) ++v;
+            if (v < n) {
+                sn[top - 1] = v + 1;
+                seen[v] = 1;
+                su[top] = v; sn[top] = 0; top++;
+            } else {
+                top--;
+                order[olen++] = u;
+            }
+        }
+    }
+    int64_t* comp = (int64_t*)axm_alloc((n > 0 ? n : 1) * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < n; ++i) comp[i] = -1;
+    AxVec* groups = (AxVec*)axm_vec_new(0);
+    for (int64_t oi = olen - 1; oi >= 0; --oi) {
+        int64_t start = order[oi];
+        if (comp[start] != -1) continue;
+        int64_t cid = groups->len;
+        AxVec* members = (AxVec*)axm_vec_new(0);
+        int64_t top = 0;
+        su[top++] = start; comp[start] = cid;
+        while (top > 0) {
+            int64_t u = su[--top];
+            axm_vec_push(members, u);
+            for (int64_t v = n - 1; v >= 0; --v) {
+                if (graph_edge(g, v, u) != AXM_NO_EDGE && comp[v] == -1) {
+                    comp[v] = cid;
+                    su[top++] = v;
+                }
+            }
+        }
+        qsort(members->data, (size_t)members->len, sizeof(int64_t), cmp_i64_asc);
+        axm_vec_push(groups, (int64_t)(uintptr_t)members);
+    }
+    /* sort component groups by smallest vertex ascending */
+    for (int64_t i = 1; i < groups->len; ++i) {
+        int64_t cur = groups->data[i];
+        int64_t curMin = ((AxVec*)(uintptr_t)cur)->data[0];
+        int64_t j = i - 1;
+        while (j >= 0) {
+            int64_t prev = groups->data[j];
+            int64_t prevMin = ((AxVec*)(uintptr_t)prev)->data[0];
+            if (prevMin <= curMin) break;
+            groups->data[j + 1] = prev;
+            --j;
+        }
+        groups->data[j + 1] = cur;
+    }
+    return groups;
+}
+
+AXM_EXPORT int64_t axm_read_int(void) {
+    int c;
+    do {
+        c = getchar();
+    } while (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f');
+    if (c == EOF) axm_trap("read_int: unexpected end of input");
+    int neg = 0;
+    if (c == '+') {
+        c = getchar();
+    } else if (c == '-') {
+        neg = 1;
+        c = getchar();
+    }
+    if (!(c >= '0' && c <= '9')) axm_trap("read_int: malformed integer");
+    uint64_t acc = 0;
+    uint64_t limit = neg ? 9223372036854775808ULL : 9223372036854775807ULL;
+    while (c >= '0' && c <= '9') {
+        uint64_t d = (uint64_t)(c - '0');
+        if (acc > (limit - d) / 10) axm_trap("read_int: integer out of range");
+        acc = acc * 10 + d;
+        c = getchar();
+    }
+    if (c != EOF) ungetc(c, stdin);
+    if (neg) {
+        if (acc == 9223372036854775808ULL) return INT64_MIN;
+        return -(int64_t)acc;
+    }
+    return (int64_t)acc;
+}

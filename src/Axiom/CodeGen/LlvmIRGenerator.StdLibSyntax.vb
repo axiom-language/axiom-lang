@@ -608,6 +608,31 @@ Namespace CodeGen
             Return False
         End Function
 
+        Private Function PatternIsIrrefutable(pattern As PatternNode) As Boolean
+            If pattern Is Nothing Then Return True
+            If TypeOf pattern Is WildcardPatternNode OrElse TypeOf pattern Is VariablePatternNode Then Return True
+            Dim asPat = TryCast(pattern, AsPatternNode)
+            If asPat IsNot Nothing Then Return PatternIsIrrefutable(asPat.Pattern)
+            Dim tup = TryCast(pattern, TuplePatternNode)
+            If tup IsNot Nothing Then
+                For Each e In tup.Elements
+                    If Not PatternIsIrrefutable(e) Then Return False
+                Next
+                Return True
+            End If
+            Dim ctor = TryCast(pattern, ConstructorPatternNode)
+            If ctor IsNot Nothing Then
+                ' Some/Ok/Err/Cons are refutable even if their fields are irrefutable
+                If ctor.Name = "Cons" OrElse ctor.Name = "Some" OrElse ctor.Name = "Ok" OrElse ctor.Name = "Err" Then Return False
+                If ctor.Name = "None" OrElse ctor.Name = "Nil" Then Return False
+                For Each e In ctor.Arguments
+                    If Not PatternIsIrrefutable(e) Then Return False
+                Next
+                Return True
+            End If
+            Return False
+        End Function
+
         Private Function PatternCondition(ctx As FunctionContext, pattern As PatternNode, value As IRValue, t As AxType) As IRValue
             If pattern Is Nothing OrElse TypeOf pattern Is WildcardPatternNode OrElse TypeOf pattern Is VariablePatternNode Then
                 Return IRConstant.Bool(True)
@@ -639,8 +664,8 @@ Namespace CodeGen
                 Case "Some"
                     Dim isSomeW = CallRuntime(ctx, "axm_opt_is_some", IRType.I64, value)
                     Dim isSome = EmitCompare(ctx, IRCompareOp.NE, isSomeW, IRConstant.Int(0, 64), IRType.I64)
-                    If ctorPat.Arguments.Count = 1 AndAlso Not (TypeOf ctorPat.Arguments(0) Is WildcardPatternNode) Then
-                        Dim pw = CallRuntime(ctx, "axm_opt_get", IRType.I64, value)
+                    If ctorPat.Arguments.Count = 1 AndAlso Not PatternIsIrrefutable(ctorPat.Arguments(0)) Then
+                        Dim pw = CallRuntime(ctx, "axm_opt_get_or", IRType.I64, value, IRConstant.Int(0, 64))
                         Dim pv = EmitFromWord(ctx, pw, t.ElementType)
                         Dim inner = PatternCondition(ctx, ctorPat.Arguments(0), pv, t.ElementType)
                         Return EmitBinary(ctx, IRBinaryOp.And, isSome, inner, IRType.I1)
@@ -654,8 +679,8 @@ Namespace CodeGen
                     Dim expectTag = If(ctorPat.Name = "Ok", 0, 1)
                     Dim isTag = EmitCompare(ctx, IRCompareOp.EQ, tag, IRConstant.Int(expectTag, 64), IRType.I64)
                     Dim payloadType = If(ctorPat.Name = "Ok", t.ElementType, t.ValueType)
-                    If ctorPat.Arguments.Count = 1 AndAlso Not (TypeOf ctorPat.Arguments(0) Is WildcardPatternNode) Then
-                        Dim pw = CallRuntime(ctx, "axm_res_val", IRType.I64, value)
+                    If ctorPat.Arguments.Count = 1 AndAlso Not PatternIsIrrefutable(ctorPat.Arguments(0)) Then
+                        Dim pw = CallRuntime(ctx, "axm_res_val_or", IRType.I64, value, IRConstant.Int(0, 64))
                         Dim pv = EmitFromWord(ctx, pw, payloadType)
                         Dim inner = PatternCondition(ctx, ctorPat.Arguments(0), pv, payloadType)
                         Return EmitBinary(ctx, IRBinaryOp.And, isTag, inner, IRType.I1)
@@ -665,10 +690,11 @@ Namespace CodeGen
                     Return EmitCompare(ctx, IRCompareOp.EQ, value, IRConstant.NullPtr(), IRType.Ptr)
                 Case "Cons"
                     Dim notNil = EmitCompare(ctx, IRCompareOp.NE, value, IRConstant.NullPtr(), IRType.Ptr)
-                    Dim hw = CallRuntime(ctx, "axm_list_head", IRType.I64, value)
+                    If PatternIsIrrefutable(ctorPat.Arguments(0)) AndAlso PatternIsIrrefutable(ctorPat.Arguments(1)) Then Return notNil
+                    Dim hw = CallRuntime(ctx, "axm_list_head_or", IRType.I64, value, IRConstant.Int(0, 64))
                     Dim hv = EmitFromWord(ctx, hw, t.ElementType)
                     Dim c1 = PatternCondition(ctx, ctorPat.Arguments(0), hv, t.ElementType)
-                    Dim tv = CallRuntime(ctx, "axm_list_tail", IRType.Ptr, value)
+                    Dim tv = CallRuntime(ctx, "axm_list_tail_or", IRType.Ptr, value, IRConstant.NullPtr())
                     Dim c2 = PatternCondition(ctx, ctorPat.Arguments(1), tv, t)
                     Return EmitBinary(ctx, IRBinaryOp.And, notNil, EmitBinary(ctx, IRBinaryOp.And, c1, c2, IRType.I1), IRType.I1)
                 Case Else

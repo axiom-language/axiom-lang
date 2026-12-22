@@ -124,8 +124,8 @@ Namespace CodeGen
                 Case "clear!"
                     RequireStdArgCount(name, expr, 1, 1)
                     Dim ct = InferExpr(expr.Arguments(0), scope)
-                    If Not (ct.IsVec OrElse ct.IsMap OrElse ct.IsSet) Then
-                        Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "clear! requires Vec, Map or Set, found " & ct.Describe(), Nothing)
+                    If Not (ct.IsVec OrElse ct.IsMap OrElse ct.IsSet OrElse (ct.IsHandle AndAlso (ct.HandleName = "Heap" OrElse ct.HandleName = "Deque"))) Then
+                        Fail(expr.Arguments(0).Span, DiagnosticCodes.IRTypeMismatch, "clear! requires Vec, Map, Set, Heap or Deque, found " & ct.Describe(), Nothing)
                     End If
                     result = AxType.UnitType
                 Case "sort!", "reverse!"
@@ -344,7 +344,7 @@ Namespace CodeGen
                 If lit Is Nothing Then Fail(expr.Arguments(1).Span, DiagnosticCodes.IRTypeMismatch, "get on Tuple requires a compile-time integer literal index", Nothing)
                 InferExpr(expr.Arguments(1), scope)
                 If lit.Value < 0 OrElse lit.Value >= ct.TupleElements.Count Then
-                    Return AxType.OptOf(AxType.IntegerType(IRType.I64))
+                    Fail(expr.Arguments(1).Span, DiagnosticCodes.IRTypeMismatch, "tuple index " & lit.RawText & " is out of range", Nothing)
                 End If
                 Return AxType.OptOf(ct.TupleElements(CInt(lit.Value)))
             End If
@@ -415,6 +415,10 @@ Namespace CodeGen
                         fnName = "axm_set_len"
                     ElseIf t.IsMap Then
                         fnName = "axm_map_len"
+                    ElseIf t.IsHandle AndAlso t.HandleName = "Heap" Then
+                        fnName = "axm_heap_len"
+                    ElseIf t.IsHandle AndAlso t.HandleName = "Deque" Then
+                        fnName = "axm_deque_len"
                     Else
                         Fail(callExpr.Span, DiagnosticCodes.IRUnsupported, "len is not implemented for " & t.Describe(), Nothing)
                         fnName = "axm_vec_len"
@@ -462,6 +466,10 @@ Namespace CodeGen
                         CallRuntimeVoid(ctx, "axm_map_clear", args(0))
                     ElseIf ct.IsSet Then
                         CallRuntimeVoid(ctx, "axm_set_clear", args(0))
+                    ElseIf ct.IsHandle AndAlso ct.HandleName = "Heap" Then
+                        CallRuntimeVoid(ctx, "axm_heap_clear", args(0))
+                    ElseIf ct.IsHandle AndAlso ct.HandleName = "Deque" Then
+                        CallRuntimeVoid(ctx, "axm_deque_clear", args(0))
                     End If
                     value = Nothing
                 Case "sort!"
