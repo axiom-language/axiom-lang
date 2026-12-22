@@ -49,7 +49,7 @@ Source files are UTF-8, but the **syntax uses only ASCII**; non-ASCII characters
 | Types / constructors | `[A-Z][a-zA-Z0-9_']*` | Types, ADT constructors | `Int`, `Vec`, `Some` |
 | Symbolic identifiers | `[!$%&*+\-./<=>?@^|~]+` | Operator functions | `+`, `<=`, `*` |
 | Field accessors | `.[a-zA-Z_][a-zA-Z0-9_']*` | Auto-generated record field access | `.x`, `.lhs` |
-| Qualified names | `ident::ident` | Module qualification | `graph::bfs` |
+| Qualified names | `ident::ident` | Module qualification | `algo::dijkstra` |
 **Convention**: lowercase = value, uppercase = type/constructor, lowercase type variables = type parameters. This rule lets the compiler distinguish "type" from "value" without consulting a symbol table.
 **Note on `-`**: `-` is not allowed in value identifiers, so `for-collect` must be written as `for_collect`. `-` by itself is a symbolic identifier (the function `-`). When `-` is immediately followed by a digit and begins a token (the preceding character is absent or is whitespace / `(` / `[` / `{` / another non-identifier delimiter), it starts a **negative numeric literal**: `-1`, `-1.5`, `-1e-3`, `-0xFF`. Thus `(- x 1)` is a call to `-`, `(-1)` is the literal `-1`, and `(- -1)` is unary minus applied to `-1`.
 ### 2.3 Literals
@@ -187,6 +187,7 @@ place ::= "(" "at" expr+ ")"                             ; the only assignable p
 - No exceptions, no stack unwinding. Errors take only two forms: **trap** (deterministic termination) and `Res`/`Opt` (handleable values).
 - **Tail positions for `recur`**: within the body of a `loop`, the last expression of the body is in tail position. If an expression is in tail position, the following subexpressions are also in tail position: both branches of `if`; the result expression of each `cond` clause (including `else`); the last expression of each `match` clause; the last expression of a `let` body. No other positions are tail positions (notably: binding initializers, `fn` bodies, `for`/`for_collect`/`while`/`when` bodies, `and`/`or` operands, and call arguments are not). `recur` is legal only in a tail position of its directly enclosing `loop`; it must have exactly as many arguments as the `loop` has bindings; arguments are evaluated left-to-right before rebinding.
 - `recur` is a primitive form, not a first-class function.
+- **`for`/`for_collect` iteration domains**: `Vec`/`Arr` (index order), `List` (head to tail), `Set` (ascending `cmp`), and `Map` (each element is the tuple `(k v)` in ascending key order). `Str` and `Bytes` are not iterated directly (use `chars`/`bytes`). Iteration is left-to-right and deterministic.
 ### 5.2 Trap (Well-Defined Termination)
 The following situations trigger a trap; the program prints a structured error to stderr and exits with code 1:
 | Situation | Notes |
@@ -284,6 +285,7 @@ Trap conditions not listed here or in Section 7 do not occur: for example `F64` 
 | `Ordering` | `Lt` / `Eq` / `Gt` |
 | user `data` | `(Ctor f1 f2 ...)` with fields in declaration order; nullary `Ctor` |
 | opaque handle | `#<Dsu>`, `#<Heap>`, `#<Deque>`, `#<SegTree>`, `#<Fenwick>`, `#<Graph>`, `#<Rng>` |
+Function values are not printable (`str`/`print` on a function is a compile error).
 ---
 ## 6. Core Forms Quick Reference
 | Form | Semantics | Example |
@@ -314,7 +316,7 @@ Trap conditions not listed here or in Section 7 do not occur: for example `F64` 
   ((Some n) (neg n))
   (None 0))
 ```
-Guarded patterns are **not counted toward coverage** during exhaustiveness checking, so the `None` branch above is required. Coverage rules: constructor patterns must cover every constructor of the matched data type (recursively in arguments); `_` and variable patterns cover everything; `true`/`false` together cover `Bool`; `()` covers `Unit`; any other literal pattern (`Int`, `Str`, `Char`, `F64`, fixed-width) is refutable and never counts toward coverage.
+Guarded patterns are **not counted toward coverage** during exhaustiveness checking, so the `None` branch above is required. Coverage rules: constructor patterns must cover every constructor of the matched data type (recursively in arguments); tuple patterns cover component-wise; `(as x p)` covers exactly what `p` covers; `_` and variable patterns cover everything; `true`/`false` together cover `Bool`; `()` covers `Unit`; any other literal pattern (`Int`, `Str`, `Char`, `F64`, fixed-width) is refutable and never counts toward coverage.
 ---
 ## 7. Standard Library
 **Visibility and naming rules**
@@ -322,6 +324,7 @@ Guarded patterns are **not counted toward coverage** during exhaustiveness check
 - `module::name` is a qualified reference to a binding of a `use`d module; both the qualified name and the imported unqualified name are available.
 - Within one file, prelude names, imported names, and top-level `def`/`defn` names share one value namespace. Duplicate/conflicting names are compile errors (no silent override). Importing the same name from the same module twice is deduplicated. Importing the same name from two different modules is a compile error; use the qualified name and import a different binding, or use selective import lists.
 - Operators used as values take their binary form: `+ : (-> T T T)`; unary negation is `neg`. `(- x)` is unary minus, `(- a b ...)` is left-associative subtraction.
+- Any type used with `=`, `cmp`, `Map`/`Set` elements/keys, `sort`, or ordered traversal must be comparable (5.3); function types and opaque handles are compile errors in those positions.
 - Signatures below use `T`, `K`, `V`, `A`, `B` for type variables; `定宽` means a fixed-width integer type; "numeric T" means `Int`, `Rat`, `F64`, or a fixed-width type where explicitly allowed. Only `Int`/`Rat` mix (promoting to `Rat`); any other mix is a compile error. A `!` function mutates and returns `Unit` unless stated otherwise.
 
 ### 7.1 Prelude (Automatically Imported)
@@ -394,7 +397,7 @@ Guarded patterns are **not counted toward coverage** during exhaustiveness check
 | `zip` | `(-> (Vec A) (Vec B) (Vec (Tuple A B)))` | Length = min of lengths; truncates the longer. |
 | `enumerate` | `(-> (Vec A) (Vec (Tuple Int A)))` | Pairs `(i, x)` with `i` starting at 0. |
 | `range` | `(-> Int (Vec Int))`; `(-> Int Int (Vec Int))`; `(-> Int Int Int (Vec Int))` | Eager materialized Vec. `(range n)`: `[0,n)` with step 1 (empty if `n<0`); `(range a b)`: step +1 `[a,b)` (empty if `a>=b`); `(range a b step)`: `step=0` traps; positive step requires `a<b` else empty; negative step requires `a>b` else empty. |
-| `slice` | `(-> (Vec A) Int Int (Vec A))`; `(-> (Str) Int Int Str)` | Copy of half-open `[start,end)`; requires `0 <= start <= end <= len` else trap. |
+| `slice` | `(-> (Vec A) Int Int (Vec A))`; `(-> Str Int Int Str)` | Copy of half-open `[start,end)`; requires `0 <= start <= end <= len` else trap. |
 | `append` | `(-> (Vec A) (Vec A) (Vec A))`; `(-> Str Str Str)` | New concatenated value. |
 | `concat` | `(-> (Vec (Vec A)) (Vec A))` | Flatten one level (new Vec). |
 | `flat` | `(-> (-> A (Vec B)) (Vec A) (Vec B))` | Map each element to a Vec left-to-right, then concatenate. |
@@ -640,7 +643,7 @@ An optional **trap-elimination** analysis: rejects any expression that could pos
 | **M4** | Standard library (bignum via GMP or self-implemented; ordered containers via B-Trees; all signatures/boundaries of Section 7) | Algorithm problems solvable |
 | **M5** | C backend (or bytecode VM) + optimization | Usable performance |
 | **M6** | `--safe` analysis, diagnostic polish, documentation | 1.0 |
-1. **Implementation Notes**
+### Implementation Notes
 1. **Value representation**: `Int` is a bignum; tagged pointers plus a small-integer fast path are recommended; the first version may simply use an `enum Value` union — simplicity first.
 2. **`loop/recur`**: compiled to loops, consuming no stack; ordinary recursion retains the call stack with depth checking.
 3. **Testing strategy**:

@@ -118,7 +118,8 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 ; Imports: canonical square-bracket form only; (use module *) imports everything
 (use coll [vec push! at len tuple])
 (use algo *)
-; Qualified reference is available too
+; Qualified reference is available once the module is used
+(use str [join])
 (str::join "," ["a" "b"])
 ```
 **Naming convention**: values/functions in lowercase (`solve`, `push!`), types/constructors in uppercase (`Expr`, `Some`).
@@ -165,6 +166,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
   (if (= i n) acc (recur (+ i 1) (+ acc i))))
 ```
 **`recur` tail-position rule**: inside `loop`, the last expression of the body is tail position. If an expression is in tail position, so are: both branches of `if`; the result expression of each `cond` clause; the last expression of each `match` clause; the last expression of a `let` body. **Nothing else is a tail position**: no initializers, `fn` bodies, `for`/`for_collect`/`while`/`when` bodies, `and`/`or` operands, or call arguments. `recur` is legal only in a tail position of its directly enclosing `loop`, and its argument count and types must match the loop bindings in order.
+**Iteration domains**: `for`/`for_collect` accept `Vec`/`Arr` (index order), `List` (head to tail), `Set` (ascending `cmp`), and `Map` (elements are `(k v)` tuples in ascending key order). `Str`/`Bytes` are not iterated directly (use `chars`/`bytes`).
 ### 5.5 Pattern Matching
 ```lisp
 (match x
@@ -179,7 +181,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
   ((as l (Cons _ _)) (len l))
   (Nil 0))
 ```
-**Coverage rule**: `match` must be exhaustive. Constructor patterns cover a data type by covering every constructor (recursively in arguments); `_` and variable patterns cover everything; `true`/`false` together cover `Bool`; `()` covers `Unit`; other literal patterns (`Int`, `Str`, `Char`, `F64`, fixed-width) are refutable and never contribute coverage, so a fallback is required. `guard` clauses **never count toward coverage** and a fallback is required.
+**Coverage rule**: the snippet above is a syntax showcase (patterns from different scrutinee types); in real code every clause must match the same scrutinee type and the `match` must be exhaustive. Constructor patterns cover a data type by covering every constructor (recursively in arguments); tuple patterns cover component-wise; `(as x p)` covers exactly what `p` covers; `_` and variable patterns cover everything; `true`/`false` together cover `Bool`; `()` covers `Unit`; other literal patterns (`Int`, `Str`, `Char`, `F64`, fixed-width) are refutable and never contribute coverage, so a fallback is required. `guard` clauses **never count toward coverage** and a fallback is required.
 ### 5.6 Mutable Places
 ```lisp
 ; The only write operation: set! + (at ...); returns Unit
@@ -208,6 +210,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 | `Opt` / `Res` | `(Some x)` / `None`; `(Ok x)` / `(Err e)` |
 | `Ordering` / user `data` | `Lt` / `Eq` / `Gt`; `(Ctor f1 f2 ...)` fields in declaration order |
 | opaque handle | `#<Dsu>`, `#<Heap>`, `#<Deque>`, `#<SegTree>`, `#<Fenwick>`, `#<Graph>`, `#<Rng>` |
+Function values are not printable (`str`/`print` on a function is a compile error).
 ## 6. Numeric Semantics (the easiest place to go wrong)
 | Operation | Precise definition | Example |
 |---|---|---|
@@ -224,7 +227,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 | `wrap+` `wrap-` `wrap*` | Wrapping arithmetic for fixed-width integers (mod 2^width) | |
 **Fixed-width integers**: `(+ 1i64 1i64)` traps on overflow; `neg`/`abs` on the minimum value trap; `div`/`mod` `minInt div -1` traps; use `(wrap+ a b)` when wrapping semantics are wanted. Conversions `toI8 ... toU64` trap if out of range.
 ## 7. Standard Library Quick Reference
-**Rules**: prelude is auto-imported; other modules need `use module [names]` or `use module *`. Operators used as values are binary (`+ : (-> T T T)`), so `(fold + 0 xs)` is valid; unary negation is `neg` (or `(- x)`). Signatures use `T`, `K`, `V`, `A`, `B`, `Acc`, `Elem` as type variables. Only `Int`/`Rat` mix (promotes to `Rat`); no other implicit numeric mix. `!` functions return `Unit` unless stated otherwise (`pop!`/`pop_front!`/`pop_back!` return `(Opt T)`; `heap_pop!` returns `T`).
+**Rules**: prelude is auto-imported; other modules need `use module [names]` or `use module *`. Operators used as values are binary (`+ : (-> T T T)`), so `(fold + 0 xs)` is valid; unary negation is `neg` (or `(- x)`). Signatures use `T`, `K`, `V`, `A`, `B`, `Acc`, `Elem` as type variables. Only `Int`/`Rat` mix (promotes to `Rat`); no other implicit numeric mix. Types used with `=`, `cmp`, `Map`/`Set` keys/elements, `sort`, or ordered traversal must be comparable; function types and opaque handles are compile errors there. `!` functions return `Unit` unless stated otherwise (`pop!`/`pop_front!`/`pop_back!` return `(Opt T)`; `heap_pop!` returns `T`).
 ### Prelude (auto-imported)
 | Function / form | Signature | Semantics / traps |
 |---|---|---|
@@ -402,6 +405,7 @@ Every AXIOM rule corresponds to a typical LLM failure mode:
 | `rand` | `shuffle!` | `(-> Rng (Vec T) ())` | Fisher-Yates: i from len-1 down to 1, j = next_u64 mod (i+1) |
 **IO conventions**: `println` prints canonical form + newline; `fmt "{} {}" a b`; `read_ints` reads all remaining integers into `(Vec Int)`; `read_line` returns `Opt Str` (None at EOF). Basic IO functions are in `io`, not the prelude: write `(use io [read_int println])` when you use them.
 ## 8. Idioms
+（下列每条为独立片段，不是同一个程序；需要时按需补 `use`）
 ```lisp
 ; Read n numbers
 (use io [read_int read_ints])
@@ -581,6 +585,6 @@ axc --grammar               # export the JSON grammar
 - `!` functions return `Unit` except `pop!`/`pop_front!`/`pop_back!` returning `(Opt T)` and `heap_pop!` returning `T` (trapping on empty).
 - Pattern guards use the reserved word `guard`: `((guard pattern expr) body...)`; `when` is only conditional execution.
 - `defn` may have zero parameters: `(defn main -> Unit ...)`. Function types allow zero parameters: `(-> R)`.
-- Numeric boundary semantics, equality/ordering, canonical output, and all trap conditions are exactly those in Sections 5.6, 6, and 7.
+- Numeric boundary semantics, equality/ordering, canonical output, and all trap conditions are exactly those in Sections 5.7, 6, and 7.
 - When adding a new feature to the language, first return to the "Ten Hard Rules": any proposal that introduces precedence, implicit conversion, non-determinism, shadowing, or non-local control flow is rejected outright.
 ```
