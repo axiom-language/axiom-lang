@@ -455,16 +455,16 @@ Namespace CodeGen
         Public ReadOnly Property Name As String
         Public ReadOnly Property Type As AxiomApiType
         ''' <summary>C/C++ ABI type used in generated headers (e.g. int64_t, double*, void*, const char*).</summary>
-        Public ReadOnly Property CType As String
+        Public ReadOnly Property CAbiType As String
 
         Public Sub New(name As String, type As AxiomApiType)
             Me.New(name, type, Nothing)
         End Sub
 
-        Public Sub New(name As String, type As AxiomApiType, cType As String)
+        Public Sub New(name As String, type As AxiomApiType, cAbiType As String)
             Me.Name = name
             Me.Type = type
-            Me.CType = If(cType, String.Empty)
+            Me.CAbiType = If(cAbiType, String.Empty)
         End Sub
     End Class
 

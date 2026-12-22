@@ -84,9 +84,9 @@ Public NotInheritable Class CHeaderGenerator
         Dim paramDecls As New List(Of String)()
         For i As Integer = 0 To fn.Parameters.Count - 1
             Dim p = fn.Parameters(i)
-            Dim cType = If(String.IsNullOrWhiteSpace(p.CType), CTypeFromApiType(p.Type), p.CType)
+            Dim cAbiType = If(String.IsNullOrWhiteSpace(p.CAbiType), CTypeFromApiType(p.Type), p.CAbiType)
             Dim cName = MakeUniqueParameterName(p.Name, "p" & i.ToString(), usedNames)
-            paramDecls.Add(cType & " " & cName)
+            paramDecls.Add(cAbiType & " " & cName)
         Next
         Dim paramList = If(paramDecls.Count = 0, "void", String.Join(", ", paramDecls))
         sb.AppendLine("/* AXIOM API: " & CommentText(fn.Name) & " (symbol " & CommentText(fn.SymbolName) & ") */")
