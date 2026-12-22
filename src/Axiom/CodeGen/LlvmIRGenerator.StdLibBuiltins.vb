@@ -173,6 +173,19 @@ Namespace CodeGen
                         EnsureStdPrintable(at, expr.Arguments(i).Span, "fmt argument")
                     Next
                     result = AxType.StrType
+                Case "assert!"
+                    RequireStdArgCount(name, expr, 1, 1)
+                    Dim ct = InferExpr(expr.Arguments(0), scope)
+                    EnsureAssignable(AxType.BoolType, ct, expr.Arguments(0).Span, "assert! condition")
+                    result = AxType.UnitType
+                Case "panic"
+                    RequireStdArgCount(name, expr, 1, 1)
+                    Dim pt = InferExpr(expr.Arguments(0), scope)
+                    EnsureAssignable(AxType.StrType, pt, expr.Arguments(0).Span, "panic message")
+                    result = AxType.BottomType
+                Case "read_int"
+                    RequireStdArgCount(name, expr, 0, 0)
+                    result = AxType.IntegerType(IRType.I64)
                 Case Else
                     Return False
             End Select
@@ -275,6 +288,18 @@ Namespace CodeGen
                         CallRuntimeVoid(ctx, "axm_vec_push", sv, EmitPtrWord(ctx, part))
                     Next
                     value = CallRuntime(ctx, "axm_fmt", IRType.Ptr, args(0), sv)
+                Case "assert!"
+                    args = EvalArgs(ctx, callExpr)
+                    Dim condWord = EmitCast(ctx, IRCastOp.ZExt, args(0), IRType.I1, IRType.I64)
+                    CallRuntimeVoid(ctx, "axm_assert", condWord, New IRGlobalRef(GetStringGlobal("assert! failed"), IRType.Ptr))
+                    value = Nothing
+                Case "panic"
+                    args = EvalArgs(ctx, callExpr)
+                    CallRuntimeVoid(ctx, "axm_trap", args(0))
+                    EmitRawUnreachable(ctx)
+                    value = Nothing
+                Case "read_int"
+                    value = CallRuntime(ctx, "axm_read_int", IRType.I64)
                 Case Else
                     Return False
             End Select

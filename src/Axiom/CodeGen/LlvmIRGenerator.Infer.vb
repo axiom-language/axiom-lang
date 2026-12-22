@@ -329,6 +329,18 @@ Namespace CodeGen
                 End Select
             End If
 
+            Dim tupleNode = TryCast(node, TupleTypeNode)
+            If tupleNode IsNot Nothing Then
+                If tupleNode.Elements.Count < 2 Then
+                    Fail(span, DiagnosticCodes.IRUnsupported, "Tuple requires at least two element types", "example: (Tuple Int Int)")
+                End If
+                Dim elems As New List(Of AxType)()
+                For Each e In tupleNode.Elements
+                    elems.Add(ResolveType(e, e.Span, "element type of Tuple for " & context))
+                Next
+                Return AxType.TupleOf(elems)
+            End If
+
             Dim fnType = TryCast(node, FunctionTypeNode)
             If fnType IsNot Nothing Then
                 Dim ptypes As New List(Of AxType)()
@@ -1037,20 +1049,23 @@ Namespace CodeGen
                 InferExprExpected(expr.Value, containerType.ElementType, scope, "Ref assignment")
                 Return AxType.UnitType
             End If
-            If place.Arguments.Count <> 2 Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! currently supports one-level (at container index) places in the LLVM backend",
-                     "assign directly to a Vec/Arr/Map/Ref element; chained nested places are not supported yet")
+            If place.Arguments.Count < 2 Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "set! requires an index for " & containerType.Describe(), Nothing)
             End If
-            Dim indexExpr = place.Arguments(1)
-            If containerType.IsArray OrElse containerType.IsVec Then
+            Dim finalContainer = containerType
+            For k As Integer = 1 To place.Arguments.Count - 2
+                finalContainer = InferIndexStep(finalContainer, place.Arguments(k), expr.Span, scope)
+            Next
+            Dim indexExpr = place.Arguments(place.Arguments.Count - 1)
+            If finalContainer.IsArray OrElse finalContainer.IsVec Then
                 Dim idxType = InferExpr(indexExpr, scope)
                 RequireArrayIndex(idxType, indexExpr.Span, "set! index")
-                InferExprExpected(expr.Value, containerType.ElementType, scope, "element assignment")
+                InferExprExpected(expr.Value, finalContainer.ElementType, scope, "element assignment")
                 Return AxType.UnitType
             End If
-            If containerType.IsMap Then
-                InferExprExpected(indexExpr, containerType.ElementType, scope, "set! map key")
-                InferExprExpected(expr.Value, containerType.ValueType, scope, "set! map value")
+            If finalContainer.IsMap Then
+                InferExprExpected(indexExpr, finalContainer.ElementType, scope, "set! map key")
+                InferExprExpected(expr.Value, finalContainer.ValueType, scope, "set! map value")
                 Return AxType.UnitType
             End If
             If containerType.IsStr OrElse containerType.IsList OrElse containerType.IsTuple OrElse containerType.IsSet OrElse containerType.IsOpt OrElse containerType.IsRes Then

@@ -560,20 +560,21 @@ Namespace CodeGen
                         Dim wantDiv = (op = "div")
                         Dim aWord = EmitToWord(ctx, args(0), operand)
                         Dim bWord = EmitToWord(ctx, args(1), operand)
-                        Dim irT = operand.IRType
-                        Dim zero = If(irT.BitWidth = 64, CType(IRConstant.Int(0, 64), IRValue), CType(EmitCast(ctx, IRCastOp.Trunc, IRConstant.Int(0, 64), IRType.I64, irT), IRValue))
-                        Dim remVal = EmitBinary(ctx, IRBinaryOp.SRem, aWord, bWord, irT)
-                        Dim needFix = EmitCompare(ctx, IRCompareOp.SLT, remVal, zero, irT)
-                        Dim adjusted = EmitBinary(ctx, IRBinaryOp.[Add], remVal, EmitSelect(ctx, EmitCompare(ctx, IRCompareOp.SGT, bWord, zero, irT), zero, EmitBinary(ctx, IRBinaryOp.[Sub], zero, bWord, irT), irT), irT)
-                        Dim euclidRem = EmitSelect(ctx, needFix, adjusted, remVal, irT)
+                        Dim zero = IRConstant.Int(0, 64)
+                        Dim remVal = EmitBinary(ctx, IRBinaryOp.SRem, aWord, bWord, IRType.I64)
+                        Dim needFix = EmitCompare(ctx, IRCompareOp.SLT, remVal, zero, IRType.I64)
+                        Dim adjusted = EmitBinary(ctx, IRBinaryOp.[Add], remVal, EmitSelect(ctx, EmitCompare(ctx, IRCompareOp.SGT, bWord, zero, IRType.I64), zero, EmitBinary(ctx, IRBinaryOp.[Sub], zero, bWord, IRType.I64), IRType.I64), IRType.I64)
+                        Dim euclidRem = EmitSelect(ctx, needFix, adjusted, remVal, IRType.I64)
+                        Dim wordResult As IRValue
                         If wantDiv Then
-                            Dim q0 = EmitBinary(ctx, IRBinaryOp.SDiv, aWord, bWord, irT)
-                            Dim one = If(irT.BitWidth = 64, CType(IRConstant.Int(1, 64), IRValue), CType(EmitCast(ctx, IRCastOp.Trunc, IRConstant.Int(1, 64), IRType.I64, irT), IRValue))
-                            Dim q1 = EmitBinary(ctx, IRBinaryOp.[Sub], q0, one, irT)
-                            result = EmitSelect(ctx, needFix, q1, q0, irT)
+                            Dim q0 = EmitBinary(ctx, IRBinaryOp.SDiv, aWord, bWord, IRType.I64)
+                            Dim one = IRConstant.Int(1, 64)
+                            Dim q1 = EmitBinary(ctx, IRBinaryOp.[Sub], q0, one, IRType.I64)
+                            wordResult = EmitSelect(ctx, needFix, q1, q0, IRType.I64)
                         Else
-                            result = euclidRem
+                            wordResult = euclidRem
                         End If
+                        result = EmitFromWord(ctx, wordResult, operand)
                     Else
                         result = EmitBuiltinBinaryValue(ctx, op, args(0), args(1), operand)
                     End If
