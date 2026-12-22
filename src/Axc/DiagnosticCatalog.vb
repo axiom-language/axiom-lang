@@ -93,7 +93,7 @@ Public Module DiagnosticCatalog
                 "Check defn/def/data/use/module syntax: names are lowercase value identifiers (except data type and constructor names, which are uppercase), and defn must contain -> and a body."),
             New DiagnosticHelpEntry("G0001", "unsupported construct in LLVM backend",
                 "The AXIOM construct or type is valid in the language design but is not implemented by the current LLVM backend.",
-                "Use the supported subset (Int/Bool/F64/Str, (Arr T)/(Vec T), (V2/V4/V8/V16 T) SIMD vectors with vN_splat/vN_load/vN_store/vsel/fma/sqrt/hsum, defn/def, let, if/when/cond, and/or, loop/recur, while, for over range, arithmetic/comparison, println/print, read_int) or keep unsupported constructs in syntax-only commands (--diags/--ast)."),
+                "Use the supported subset: scalar/aggregate types (Int/Bool/Char/Str/F32/F64, (Vec T), (Opt T), (Res T E), (List T), (Set T), (Map K V), (Ref T), (Tuple ...), function values, (V2/V4/V8/V16 T) SIMD vectors, handles Dsu/Heap/Deque/SegTree/Fenwick/Graph/Rng) and the implemented standard library (prelude, coll, math, str/io/test/rand, algo). Rat/Bytes/arr/user data declarations are not implemented yet. Native libraries still pass raw (Arr F64) buffers."),
             New DiagnosticHelpEntry("G0002", "undefined name in LLVM backend",
                 "A variable or function referenced by the compiled program is not defined in the current scope or top-level definitions.",
                 "Check spelling and define the name with let/loop binding, defn parameter, top-level def or defn."),
