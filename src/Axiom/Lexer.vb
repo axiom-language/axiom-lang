@@ -635,6 +635,9 @@ Namespace Syntax
             ElseIf Not isTypeName AndAlso _pos < _source.Length AndAlso Peek(0) = "="c AndAlso Not (_pos + 1 < _source.Length AndAlso Peek(1) = "="c) Then
                 ' standard-library names such as assert=
                 sb.Append(AdvanceChar())
+            ElseIf Not isTypeName AndAlso _pos < _source.Length AndAlso (Peek(0) = "+"c OrElse Peek(0) = "-"c OrElse Peek(0) = "*"c) Then
+                ' standard-library names such as wrap+, wrap-, wrap*
+                sb.Append(AdvanceChar())
             End If
 
             Dim baseText = sb.ToString()
