@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>TensorVbDemo</RootNamespace>
+    <OptionStrict>On</OptionStrict>
+    <OptionInfer>On</OptionInfer>
+    <OptionExplicit>On</OptionExplicit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\TensorAxiom\bin\TensorDemoInterop.vb" Link="TensorDemoInterop.vb" />
+    <None Include="..\TensorAxiom\bin\TensorDemo.dll" Link="TensorDemo.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

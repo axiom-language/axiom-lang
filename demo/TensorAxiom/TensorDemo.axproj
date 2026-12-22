@@ -1,0 +1,39 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "TensorDemo",
+  "version": "1.0.0",
+  "description": "AXIOM TensorFlow-like tensor demo/test project: consumes Axiom.BCL.Tensor (FP64/FP32 tensors + tensor operators) and exposes VB.NET-friendly test APIs.",
+  "author": "AXIOM demo",
+  "outputType": "library",
+  "outputName": "TensorDemo",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Demo.Tensor",
+  "interopModule": "TensorDemoInterop",
+  "interopFile": "bin/TensorDemoInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**" ]
+  },
+  "exports": [
+    "tensor_demo_selfcheck",
+    "tensor_demo_eye",
+    "tensor_demo_arange",
+    "tensor_demo_binary",
+    "tensor_demo_unary",
+    "tensor_demo_matmul",
+    "tensor_demo_transpose",
+    "tensor_demo_reshape",
+    "tensor_demo_reductions",
+    "tensor_demo_slice",
+    "tensor_demo_row",
+    "tensor_demo_concat",
+    "tensor_demo_at",
+    "tensor_demo_softmax",
+    "tensor_demo_mlp_forward",
+    "tensor_demo_f32_math",
+    "tensor_demo_f32_matmul"
+  ],
+  "references": [ "../../bcl/src/Tensor/Tensor.axproj" ]
+}
