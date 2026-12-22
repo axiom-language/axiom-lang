@@ -297,6 +297,18 @@ Namespace CodeGen
                         Return AxType.BoolType
                     Case "Str"
                         Return AxType.StrType
+                    Case "Char"
+                        Return AxType.CharType
+                    Case "Ordering"
+                        Return AxType.OrderingType
+                    Case "Bytes"
+                        Return AxType.BytesType
+                    Case "Dsu"
+                        Return AxType.HandleOf("Dsu")
+                    Case "Graph"
+                        Return AxType.HandleOf("Graph")
+                    Case "Rng"
+                        Return AxType.HandleOf("Rng")
                     Case "F64"
                         Return AxType.FloatType(IRType.Double)
                     Case "F32"
@@ -313,20 +325,93 @@ Namespace CodeGen
                         Return AxType.IntegerType(IRType.I64)
                     Case Else
                         Fail(span, DiagnosticCodes.IRUnsupported, "type '" & named.Name & "' is not supported by the LLVM backend for " & context,
-                             "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit")
+                             "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Char, Str, Bytes, Ordering, Unit, (Opt T), (Res T E), (Vec T), (List T), (Set T), (Map K V), (Ref T), (Tuple ...), (-> ...)")
                 End Select
             End If
 
+            Dim fnType = TryCast(node, FunctionTypeNode)
+            If fnType IsNot Nothing Then
+                Dim ptypes As New List(Of AxType)()
+                For Each p In fnType.ParameterTypes
+                    ptypes.Add(ResolveType(p, p.Span, "parameter type of function type for " & context))
+                Next
+                Dim ret = ResolveType(fnType.ReturnType, fnType.ReturnType.Span, "return type of function type for " & context)
+                Return AxType.FunctionOf(ptypes, ret)
+            End If
+
             Dim app = TryCast(node, TypeApplicationNode)
-            If app IsNot Nothing AndAlso (app.Name = "Arr" OrElse app.Name = "Vec") Then
-                If app.Arguments.Count <> 1 Then
-                    Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one element type argument", "example: (Arr F64)")
-                End If
-                Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of " & app.Name & " for " & context)
-                If elem.IsArray OrElse elem.IsVector OrElse elem.IsVoid Then
-                    Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " element type must be a scalar value type", "supported element types: Int/fixed integers, F32, F64, Bool, Str")
-                End If
-                Return AxType.ArrayOf(elem)
+            If app IsNot Nothing Then
+                Select Case app.Name
+                    Case "Arr"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one element type argument", "example: (Arr F64)")
+                        End If
+                        Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of " & app.Name & " for " & context)
+                        If elem.IsArray OrElse elem.IsVector OrElse elem.IsVoid Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " element type must be a scalar value type", "supported element types: Int/fixed integers, F32, F64, Bool, Str")
+                        End If
+                        Return AxType.ArrayOf(elem)
+                    Case "Vec"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Vec requires exactly one element type argument", "example: (Vec Int)")
+                        End If
+                        Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of Vec for " & context)
+                        If elem.IsVoid OrElse elem.IsBottom OrElse elem.IsVector Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Vec element type must be a value type", Nothing)
+                        End If
+                        Return AxType.VecOf(elem)
+                    Case "Opt"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Opt requires exactly one element type argument", "example: (Opt Int)")
+                        End If
+                        Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of Opt for " & context)
+                        If elem.IsVoid OrElse elem.IsBottom Then Fail(span, DiagnosticCodes.IRUnsupported, "Opt element type must be a value type", Nothing)
+                        Return AxType.OptOf(elem)
+                    Case "Res"
+                        If app.Arguments.Count <> 2 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Res requires exactly two type arguments", "example: (Res Int Str)")
+                        End If
+                        Dim okT = ResolveType(app.Arguments(0), app.Arguments(0).Span, "Ok type of Res for " & context)
+                        Dim errT = ResolveType(app.Arguments(1), app.Arguments(1).Span, "Err type of Res for " & context)
+                        Return AxType.ResOf(okT, errT)
+                    Case "List"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "List requires exactly one element type argument", "example: (List Int)")
+                        End If
+                        Return AxType.ListOf(ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of List for " & context))
+                    Case "Set"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Set requires exactly one element type argument", "example: (Set Int)")
+                        End If
+                        Return AxType.SetOf(ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of Set for " & context))
+                    Case "Map"
+                        If app.Arguments.Count <> 2 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Map requires exactly two type arguments", "example: (Map Int Str)")
+                        End If
+                        Dim kt = ResolveType(app.Arguments(0), app.Arguments(0).Span, "key type of Map for " & context)
+                        Dim vt = ResolveType(app.Arguments(1), app.Arguments(1).Span, "value type of Map for " & context)
+                        Return AxType.MapOf(kt, vt)
+                    Case "Ref"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Ref requires exactly one element type argument", "example: (Ref Int)")
+                        End If
+                        Return AxType.RefOf(ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of Ref for " & context))
+                    Case "Tuple"
+                        If app.Arguments.Count < 2 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, "Tuple requires at least two element types", "example: (Tuple Int Int)")
+                        End If
+                        Dim elems As New List(Of AxType)()
+                        For Each a In app.Arguments
+                            elems.Add(ResolveType(a, a.Span, "element type of Tuple for " & context))
+                        Next
+                        Return AxType.TupleOf(elems)
+                    Case "Heap", "Deque", "SegTree", "Fenwick"
+                        If app.Arguments.Count <> 1 Then
+                            Fail(span, DiagnosticCodes.IRUnsupported, app.Name & " requires exactly one element type argument", "example: (" & app.Name & " Int)")
+                        End If
+                        Dim elem = ResolveType(app.Arguments(0), app.Arguments(0).Span, "element type of " & app.Name & " for " & context)
+                        Return AxType.HandleOf(app.Name, elem)
+                End Select
             End If
 
             If app IsNot Nothing Then
@@ -346,7 +431,7 @@ Namespace CodeGen
             End If
 
             Fail(span, DiagnosticCodes.IRUnsupported, "this type form is not supported by the LLVM backend for " & context,
-                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Str, Unit, (Arr T), (Vec T), (V2/V4/V8/V16 T)")
+                 "supported types: Int, I8/I16/I32/I64, U8/U16/U32/U64, F32, F64, Bool, Char, Str, Bytes, Ordering, Unit, (Arr T), (Vec T), (Opt T), (Res T E), (List T), (Set T), (Map K V), (Ref T), (Tuple ...), (-> ...), (V2/V4/V8/V16 T), Dsu, Heap, Deque, SegTree, Fenwick, Graph, Rng")
             Return AxType.BottomType
         End Function
 

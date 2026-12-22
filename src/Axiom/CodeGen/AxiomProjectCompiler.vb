@@ -145,10 +145,19 @@ Namespace CodeGen
                                       "clang.exe was not found in " & llvmBinDir, "set LLVM_BIN_DIR / llvmBinDir to a full LLVM x64 installation"))
                 Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
             End If
+            Dim runtimeError As String = Nothing
+            Dim runtimeObject = AxiomRuntime.EnsureRuntimeObject(llvmBinDir, options.TimeoutMs, runtimeError)
+            If runtimeObject Is Nothing Then
+                allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
+                                      If(runtimeError, "AXIOM runtime compile failed"),
+                                      "verify that clang.exe can compile the embedded AXIOM standard-library runtime"))
+                Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
+            End If
             Dim clangArgs As New List(Of String) From {
                 "-shared",
                 "-o", dllFile,
                 objFile,
+                runtimeObject,
                 "--target=" & project.TargetTriple
             }
             Dim dllRun = RunTool(clangExe, clangArgs.ToArray(), outDir, options.TimeoutMs)
@@ -167,7 +176,7 @@ Namespace CodeGen
                                       "llvm-lib.exe was not found in " & llvmBinDir, "set LLVM_BIN_DIR / llvmBinDir to a full LLVM x64 installation"))
                 Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
             End If
-            Dim libRun = RunTool(llvmLibExe, New String() {"/nologo", "/out:" & libFile, objFile}, outDir, options.TimeoutMs)
+            Dim libRun = RunTool(llvmLibExe, New String() {"/nologo", "/out:" & libFile, objFile, runtimeObject}, outDir, options.TimeoutMs)
             If Not libRun.Success Then
                 Dim detail = If(String.IsNullOrWhiteSpace(libRun.ErrorMessage), libRun.StdErr, libRun.ErrorMessage)
                 allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,

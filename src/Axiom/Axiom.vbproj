@@ -11,4 +11,8 @@
     <ProjectReference Include="..\..\..\GCModeller\src\runtime\sciBASIC#\vs_solutions\dev\VisualStudio\VisualStudio.NET5.vbproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Runtime\axiom_rt.c" LogicalName="Axiom.Runtime.axiom_rt.c" />
+  </ItemGroup>
+
 </Project>

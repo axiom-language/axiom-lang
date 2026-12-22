@@ -126,26 +126,108 @@ Namespace CodeGen
                 Else
                     options.LLVMBinDir = LLVMConfig.ResolveBinDir()
                 End If
+                Dim binDir = options.LLVMBinDir
 
-                Dim tool = LLVMCompiler.CompileIR(irFile, outputFile, options, LLVMOutputKind.Executable)
-                If tool.Success Then
+                Dim objectFile = Path.ChangeExtension(outputFile, ".obj")
+                Dim objTool = LLVMCompiler.CompileIR(irFile, objectFile, options, LLVMOutputKind.ObjectFile)
+                If Not objTool.Success Then
+                    Dim detailObj = If(String.IsNullOrWhiteSpace(objTool.ErrorMessage), objTool.StandardError, objTool.ErrorMessage)
+                    If String.IsNullOrWhiteSpace(detailObj) Then detailObj = objTool.StandardOutput
+                    If String.IsNullOrWhiteSpace(detailObj) Then detailObj = "LLVM object emission failed without diagnostics"
+                    Dim failedObjDiags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
+                                                          "LLVM object emission failed (exit " & objTool.ExitCode & "): " & detailObj.Trim(),
+                                                          "verify that LLVM-C.dll and clang.exe in " & binDir & " match the process architecture")
+                    Return New AxiomBuildResult(irResult, False, outputFile, irFile, failedObjDiags, objTool.ExitCode, detailObj.Trim())
+                End If
+
+                Dim rtError As String = Nothing
+                Dim runtimeObject = AxiomRuntime.EnsureRuntimeObject(binDir, options.TimeoutMs, rtError)
+                If runtimeObject Is Nothing Then
+                    Dim rtDiags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
+                                                   rtError, "verify that clang.exe can compile the embedded AXIOM standard-library runtime")
+                    Return New AxiomBuildResult(irResult, False, outputFile, irFile, rtDiags, -1, If(rtError, "runtime compile failed"))
+                End If
+
+                Dim clangExe = Path.Combine(binDir, "clang.exe")
+                Dim link = RunLinkTool(clangExe, New String() {objectFile, runtimeObject, "-o", outputFile, "--target=x86_64-pc-windows-msvc"},
+                                       Path.GetDirectoryName(outputFile), options.TimeoutMs)
+                If link.Success Then
                     Return New AxiomBuildResult(irResult, True, outputFile, irFile, irResult.Diagnostics, 0, String.Empty)
                 End If
 
-                Dim detail = If(String.IsNullOrWhiteSpace(tool.ErrorMessage), tool.StandardError, tool.ErrorMessage)
-                If String.IsNullOrWhiteSpace(detail) Then detail = tool.StandardOutput
+                Dim detail = If(String.IsNullOrWhiteSpace(link.ErrorMessage), link.StdErr, link.ErrorMessage)
+                If String.IsNullOrWhiteSpace(detail) Then detail = link.StdOut
                 If String.IsNullOrWhiteSpace(detail) Then detail = "LLVM compilation failed without diagnostics"
                 detail = detail.Trim()
                 Dim failedDiags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
-                                                   "LLVM compilation/link failed (exit " & tool.ExitCode & "): " & detail,
+                                                   "LLVM compilation/link failed (exit " & link.ExitCode & "): " & detail,
                                                    "verify that LLVM-C.dll and clang.exe in " & LLVMConfig.ResolveBinDir() & " match the process architecture")
-                Return New AxiomBuildResult(irResult, False, outputFile, irFile, failedDiags, tool.ExitCode, detail)
+                Return New AxiomBuildResult(irResult, False, outputFile, irFile, failedDiags, link.ExitCode, detail)
             Catch ex As Exception
                 Dim diags = AppendDiagnostic(irResult.Diagnostics, fileName, DiagnosticCodes.LLVMCompileFailure,
                                              "LLVM compilation failed: " & ex.Message,
                                              "set LLVM_BIN_DIR or llvmBinDir to a matching x64 LLVM installation")
                 Return New AxiomBuildResult(irResult, False, outputFile, irFile, diags, -1, ex.Message)
             End Try
+        End Function
+
+        Private NotInheritable Class LinkToolResult
+            Public Property Success As Boolean
+            Public Property ExitCode As Integer
+            Public Property StdOut As String = String.Empty
+            Public Property StdErr As String = String.Empty
+            Public Property ErrorMessage As String = String.Empty
+        End Class
+
+        Private Shared Function RunLinkTool(exe As String, args As String(), workDir As String, timeoutMs As Integer) As LinkToolResult
+            Dim result As New LinkToolResult()
+            Try
+                If Not File.Exists(exe) Then
+                    result.ErrorMessage = "clang.exe was not found at " & exe
+                    result.ExitCode = -1
+                    Return result
+                End If
+                Dim psi As New ProcessStartInfo With {
+                    .FileName = exe,
+                    .UseShellExecute = False,
+                    .RedirectStandardOutput = True,
+                    .RedirectStandardError = True,
+                    .CreateNoWindow = True
+                }
+                If Not String.IsNullOrWhiteSpace(workDir) AndAlso Directory.Exists(workDir) Then psi.WorkingDirectory = workDir
+                For Each arg In args
+                    psi.ArgumentList.Add(arg)
+                Next
+                Using proc = Process.Start(psi)
+                    If proc Is Nothing Then
+                        result.ErrorMessage = "failed to start " & exe
+                        Return result
+                    End If
+                    Dim outTask = proc.StandardOutput.ReadToEndAsync()
+                    Dim errTask = proc.StandardError.ReadToEndAsync()
+                    If timeoutMs > 0 Then
+                        If Not proc.WaitForExit(timeoutMs) Then
+                            Try
+                                proc.Kill(True)
+                            Catch
+                            End Try
+                            result.ExitCode = -1
+                            result.ErrorMessage = "link tool timed out: " & exe
+                            Return result
+                        End If
+                    Else
+                        proc.WaitForExit()
+                    End If
+                    result.StdOut = outTask.GetAwaiter().GetResult()
+                    result.StdErr = errTask.GetAwaiter().GetResult()
+                    result.ExitCode = proc.ExitCode
+                    result.Success = proc.ExitCode = 0
+                End Using
+            Catch ex As Exception
+                result.ExitCode = -1
+                result.ErrorMessage = ex.Message
+            End Try
+            Return result
         End Function
 
         ''' <summary>Optional LLVM bin directory used by the default compiler pipeline.</summary>
