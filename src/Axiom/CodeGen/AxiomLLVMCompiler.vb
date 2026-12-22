@@ -31,7 +31,8 @@ Namespace CodeGen
         ''' </summary>
         Public Shared Function EmitIR(units As IEnumerable(Of AxiomSourceUnit), fallbackFileName As String, Optional moduleName As String = "axiom_module",
                                       Optional moduleKind As AxiomModuleKind = AxiomModuleKind.Executable,
-                                      Optional exportNames As IEnumerable(Of String) = Nothing) As AxiomIrResult
+                                      Optional exportNames As IEnumerable(Of String) = Nothing,
+                                      Optional externalFunctions As IEnumerable(Of AxiomExternalFunction) = Nothing) As AxiomIrResult
             Dim unitList = If(units, Enumerable.Empty(Of AxiomSourceUnit)()).ToList()
             If unitList.Count = 0 Then
                 Dim pos As New SourcePosition(1, 1, 0)
@@ -59,7 +60,7 @@ Namespace CodeGen
             Dim firstFile = parsedUnits(0).Key
             Dim bag As New DiagnosticBag(firstFile)
             Try
-                Dim generator As New LlvmIRGenerator(parsedUnits, bag, moduleName, moduleKind, exportNames)
+                Dim generator As New LlvmIRGenerator(parsedUnits, bag, moduleName, moduleKind, exportNames, externalFunctions)
                 Dim irModule = generator.Generate()
                 Dim irText = irModule.ToString()
                 Return New AxiomIrResult(True, firstProgram, Combine(parseDiagnostics, bag.Items), irModule, irText, generator.ExportedFunctions)

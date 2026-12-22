@@ -2534,3 +2534,41 @@ AXM_EXPORT int64_t axm_f64_to_i64(double x) {
     if (x < -9223372036854775808.0 || x >= 9223372036854775808.0) axm_trap("toInt: value out of Int range");
     return (int64_t)trunc(x);
 }
+
+/* ------------------------------------------------------------------ */
+/* File I/O helpers (UTF-8 path / text content)                        */
+/* ------------------------------------------------------------------ */
+
+AXM_EXPORT const char* axm_read_file(const char* path) {
+    if (!path) axm_trap("read_file: null path");
+    FILE* f = fopen(path, "rb");
+    if (!f) axm_trap("read_file: unable to open file");
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); axm_trap("read_file: unable to seek file"); }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); axm_trap("read_file: unable to determine file size"); }
+    rewind(f);
+    char* buf = (char*)axm_alloc((int64_t)sz + 1);
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = 0;
+    return buf;
+}
+
+AXM_EXPORT void axm_write_file(const char* path, const char* content) {
+    if (!path) axm_trap("write_file: null path");
+    FILE* f = fopen(path, "wb");
+    if (!f) axm_trap("write_file: unable to open file for writing");
+    if (content) {
+        size_t n = strlen(content);
+        if (n > 0 && fwrite(content, 1, n, f) != n) { fclose(f); axm_trap("write_file: write failed"); }
+    }
+    if (fclose(f) != 0) axm_trap("write_file: close failed");
+}
+
+AXM_EXPORT int64_t axm_file_exists(const char* path) {
+    if (!path) return 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}

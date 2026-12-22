@@ -407,6 +407,19 @@ Namespace CodeGen
                 Case "read_all"
                     RequireStdArgCount(name, expr, 0, 0)
                     result = AxType.StrType
+                Case "read_file"
+                    RequireStdArgCount(name, expr, 1, 1)
+                    InferExprExpected(expr.Arguments(0), AxType.StrType, scope, "read_file path")
+                    result = AxType.StrType
+                Case "write_file"
+                    RequireStdArgCount(name, expr, 2, 2)
+                    InferExprExpected(expr.Arguments(0), AxType.StrType, scope, "write_file path")
+                    InferExprExpected(expr.Arguments(1), AxType.StrType, scope, "write_file content")
+                    result = AxType.UnitType
+                Case "file_exists?"
+                    RequireStdArgCount(name, expr, 1, 1)
+                    InferExprExpected(expr.Arguments(0), AxType.StrType, scope, "file_exists? path")
+                    result = AxType.BoolType
                 Case "bytes", "read_bytes"
                     Fail(expr.Span, DiagnosticCodes.IRUnsupported, "Bytes values are not supported by the LLVM backend yet", "use Str / read_all (UTF-8 text) instead")
                     result = AxType.BottomType
@@ -502,6 +515,17 @@ Namespace CodeGen
                     value = CallRuntime(ctx, "axm_read_ints", IRType.Ptr)
                 Case "read_all"
                     value = CallRuntime(ctx, "axm_read_all", IRType.Ptr)
+                Case "read_file"
+                    args = EvalArgs(ctx, callExpr)
+                    value = CallRuntime(ctx, "axm_read_file", IRType.Ptr, args(0))
+                Case "write_file"
+                    args = EvalArgs(ctx, callExpr)
+                    CallRuntimeVoid(ctx, "axm_write_file", args(0), args(1))
+                    value = Nothing
+                Case "file_exists?"
+                    args = EvalArgs(ctx, callExpr)
+                    Dim r = CallRuntime(ctx, "axm_file_exists", IRType.I64, args(0))
+                    value = EmitCompare(ctx, IRCompareOp.NE, r, IRConstant.Int(0, 64), IRType.I64)
                 Case "rng"
                     args = EvalArgs(ctx, callExpr)
                     value = CallRuntime(ctx, "axm_rng_new", IRType.Ptr, args(0))

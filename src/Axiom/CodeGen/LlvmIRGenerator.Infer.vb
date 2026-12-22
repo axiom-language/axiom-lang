@@ -39,6 +39,7 @@ Namespace CodeGen
         Private ReadOnly _sourceFileName As String
         Private ReadOnly _moduleKind As AxiomModuleKind
         Private ReadOnly _exportFilter As List(Of String)
+        Private ReadOnly _externalFunctions As IReadOnlyList(Of AxiomExternalFunction)
 
         Private _module As IRModule
         Private ReadOnly _forms As New List(Of AstNode)()
@@ -71,7 +72,7 @@ Namespace CodeGen
             }, bag, moduleName, AxiomModuleKind.Executable, Nothing)
         End Sub
 
-        Public Sub New(units As IList(Of KeyValuePair(Of String, ProgramNode)), bag As DiagnosticBag, moduleName As String, moduleKind As AxiomModuleKind, Optional exportNames As IEnumerable(Of String) = Nothing)
+        Public Sub New(units As IList(Of KeyValuePair(Of String, ProgramNode)), bag As DiagnosticBag, moduleName As String, moduleKind As AxiomModuleKind, Optional exportNames As IEnumerable(Of String) = Nothing, Optional externalFunctions As IEnumerable(Of AxiomExternalFunction) = Nothing)
             Me._unitList = units
             Me._program = If(units IsNot Nothing AndAlso units.Count > 0, units(0).Value, Nothing)
             Me._bag = bag
@@ -81,6 +82,9 @@ Namespace CodeGen
             Me._currentFileName = Me._sourceFileName
             If exportNames IsNot Nothing Then
                 Me._exportFilter = exportNames.ToList()
+            End If
+            If externalFunctions IsNot Nothing Then
+                Me._externalFunctions = externalFunctions.ToList()
             End If
         End Sub
 
@@ -144,6 +148,33 @@ Namespace CodeGen
                 End If
             Next
 
+            If _externalFunctions IsNot Nothing Then
+                For Each ext In _externalFunctions
+                    _currentFileName = If(String.IsNullOrWhiteSpace(ext.SourceFile), _sourceFileName, ext.SourceFile)
+                    If _functions.ContainsKey(ext.Name) Then
+                        Fail(ext.Declaration.Span, DiagnosticCodes.IRUnsupported,
+                             "name '" & ext.Name & "' is defined both locally and by a referenced AXIOM library",
+                             "rename the local defn or avoid referencing the conflicting library")
+                    End If
+                    Dim extSig As New FunctionSignature With {
+                        .Name = ext.Name,
+                        .IRName = MangleGlobal("axm_fn_", ext.Name),
+                        .ReturnType = ResolveType(ext.Declaration.ReturnType, ext.Declaration.ReturnType.Span, "return type of referenced function '" & ext.Name & "'"),
+                        .Declaration = ext.Declaration,
+                        .IsExternal = True
+                    }
+                    For Each p In ext.Declaration.Parameters
+                        Dim pt = ResolveType(p.TypeAnnotation, p.Span, "parameter '" & p.Name & "' of referenced function '" & ext.Name & "'")
+                        If pt.IsVoid Then
+                            Fail(p.Span, DiagnosticCodes.IRUnsupported, "Unit is not a valid function parameter type", Nothing)
+                        End If
+                        extSig.ParameterTypes.Add(pt)
+                    Next
+                    _functions(ext.Name) = extSig
+                Next
+                _currentFileName = _sourceFileName
+            End If
+
             For Each form In _forms
                 _currentFileName = FormFile(form)
                 Dim defDecl = TryCast(form, DefDeclaration)
@@ -171,7 +202,7 @@ Namespace CodeGen
                 End If
             Next
 
-            If _moduleKind = AxiomModuleKind.Library Then
+            If _moduleKind = AxiomModuleKind.Library OrElse _moduleKind = AxiomModuleKind.StaticLibrary Then
                 _exports.Clear()
                 If _exportFilter Is Nothing OrElse _exportFilter.Count = 0 Then
                     For Each form In _forms
@@ -200,7 +231,9 @@ Namespace CodeGen
                 For Each sig In _exports
                     sig.IsExported = True
                 Next
-                BuildExportedFunctions()
+                If _moduleKind = AxiomModuleKind.Library Then
+                    BuildExportedFunctions()
+                End If
             End If
         End Sub
 
@@ -453,6 +486,7 @@ Namespace CodeGen
                 Dim defn = TryCast(form, DefnDeclaration)
                 If defn IsNot Nothing Then InferFunctionBody(defn)
             Next
+
             For Each form In _forms
                 _currentFileName = FormFile(form)
                 Dim defDecl = TryCast(form, DefDeclaration)

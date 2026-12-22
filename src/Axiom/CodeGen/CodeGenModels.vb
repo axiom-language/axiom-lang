@@ -433,6 +433,8 @@ Namespace CodeGen
         Executable = 0
         ''' <summary>Build a native library (DLL + static .lib) exposing top-level defn functions as C ABI APIs.</summary>
         Library = 1
+        ''' <summary>Build a static AXIOM library (.lib) whose exported defn functions are linked into other AXIOM projects (no VB interop).</summary>
+        StaticLibrary = 2
     End Enum
 
     ''' <summary>ABI-level marshaling type used by generated VB.NET interop modules.</summary>
@@ -480,6 +482,21 @@ Namespace CodeGen
         Public Property ParameterTypes As New List(Of AxType)()
         Public Property Declaration As DefnDeclaration
         Public Property IsExported As Boolean
+        ''' <summary>True for functions imported from a referenced static AXIOM library (declared, not defined here).</summary>
+        Public Property IsExternal As Boolean
+    End Class
+
+    ''' <summary>An exported AXIOM defn imported from a referenced static AXIOM library project.</summary>
+    Public NotInheritable Class AxiomExternalFunction
+        Public ReadOnly Property Name As String
+        Public ReadOnly Property SourceFile As String
+        Public ReadOnly Property Declaration As DefnDeclaration
+
+        Public Sub New(name As String, sourceFile As String, declaration As DefnDeclaration)
+            Me.Name = name
+            Me.SourceFile = sourceFile
+            Me.Declaration = declaration
+        End Sub
     End Class
 
     Friend NotInheritable Class GlobalBinding

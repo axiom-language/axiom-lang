@@ -28,7 +28,7 @@ Namespace CodeGen
 
             EnsureRuntime()
 
-            If _moduleKind = AxiomModuleKind.Library Then
+            If IsLibraryModuleKind() Then
                 _module.AddGlobal(New IRGlobalVariable(_libraryInitedGlobal, IRType.I1, IRConstant.Bool(False), isConstant:=False, linkage:=IRLinkage.Internal))
             End If
 
@@ -37,11 +37,24 @@ Namespace CodeGen
                 _module.AddGlobal(New IRGlobalVariable(g.IRName, g.ValueType.IRType, init, isConstant:=False, linkage:=IRLinkage.Internal))
             Next
 
-            If _moduleKind = AxiomModuleKind.Library Then
+            If IsLibraryModuleKind() Then
                 _libraryInitObject = New IRFunction(LibraryInitFunction, IRType.Void, New List(Of IRParameter)(), isDeclaration:=True) With {
                     .Linkage = IRLinkage.Internal
                 }
                 _module.AddFunction(_libraryInitObject)
+            End If
+
+            ' Declare functions imported from referenced static AXIOM libraries.
+            If _externalFunctions IsNot Nothing Then
+                For Each sig In _functions.Values
+                    If sig.IsExternal Then
+                        Dim extParams As New List(Of IRParameter)()
+                        For i As Integer = 0 To sig.ParameterTypes.Count - 1
+                            extParams.Add(New IRParameter("p" & i.ToString(CultureInfo.InvariantCulture), sig.ParameterTypes(i).IRType))
+                        Next
+                        _module.AddFunction(New IRFunction(sig.IRName, sig.ReturnType.IRType, extParams, isDeclaration:=True))
+                    End If
+                Next
             End If
 
             ' Add all user function symbols up front so forward/mutual recursion resolves in one module.
@@ -57,7 +70,7 @@ Namespace CodeGen
                 If defn IsNot Nothing Then PopulateFunction(defn)
             Next
 
-            If _moduleKind = AxiomModuleKind.Library Then
+            If IsLibraryModuleKind() Then
                 EmitLibraryInitFunction()
             Else
                 EmitEntryFunction()
@@ -107,13 +120,20 @@ Namespace CodeGen
             Return ctx
         End Function
 
+        Private Function IsLibraryModuleKind() As Boolean
+            Return _moduleKind = AxiomModuleKind.Library OrElse _moduleKind = AxiomModuleKind.StaticLibrary
+        End Function
+
         Private Sub CreateFunctionObject(defn As DefnDeclaration)
             Dim sig = _functions(defn.Name)
             Dim params As New List(Of IRParameter)()
             For i As Integer = 0 To sig.ParameterTypes.Count - 1
                 params.Add(New IRParameter("p" & i.ToString(CultureInfo.InvariantCulture), sig.ParameterTypes(i).IRType))
             Next
-            Dim linkage = If(_moduleKind = AxiomModuleKind.Library AndAlso sig.IsExported, IRLinkage.DLLExport, IRLinkage.Internal)
+            Dim linkage As IRLinkage = IRLinkage.Internal
+            If sig.IsExported AndAlso IsLibraryModuleKind() Then
+                linkage = If(_moduleKind = AxiomModuleKind.Library, IRLinkage.DLLExport, IRLinkage.Public)
+            End If
             Dim fn As New IRFunction(sig.IRName, sig.ReturnType.IRType, params, isDeclaration:=True) With {
                 .Linkage = linkage
             }
@@ -138,7 +158,7 @@ Namespace CodeGen
                 ctx.AddVariable(defn.Parameters(i).Name, pt, slot)
             Next
 
-            If _moduleKind = AxiomModuleKind.Library AndAlso sig.IsExported Then
+            If IsLibraryModuleKind() AndAlso sig.IsExported Then
                 EmitCall(ctx, IRType.Void, New IRGlobalRef(LibraryInitFunction), New List(Of IRValue)())
             End If
 
