@@ -69,13 +69,19 @@ Source files are UTF-8, but the **syntax uses only ASCII**; non-ASCII characters
 | Character | `#\a`, `#\newline`, `#\tab`, `#\space`, `#\u{1F600}` | Unicode scalar value |
 | String | `"..."`, escapes `\n \t \r \" \\ \0 \u{...}` | Immutable UTF-8 |
 | Unit | `()` | The sole value of type `Unit` |
+
 **Numeric literals are overloaded** (this is the only implicit polymorphism permitted): integer/decimal literals may stand for any of `Int`/`I64`/`F64`/`Rat` before constraint solving; if ultimately unconstrained, **integer literals default to `Int`, and decimal literals default to `F64`**.
+
 ### 2.4 Reserved Words
+
 ```
 def defn data use mod if when guard let fn loop recur for for_collect while match and or set! cond else _ as at -> true false
 ```
+
 `_` is the wildcard, `at` is the sole indexing/access form, `->` is used only for types and signatures, and `guard` is the sole pattern-guard form (so `when` is never ambiguous). Reserved words cannot be used as identifiers.
+
 ---
+
 ## 3. Syntax (EBNF)
 ```ebnf
 program ::= form*
