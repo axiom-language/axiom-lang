@@ -30,5 +30,6 @@ See also [`docs/README.md`](docs/README.md) for the full documentation index and
 
 - [`docs/README.md`](docs/README.md) — complete documentation index
 - [`SKILL.md`](SKILL.md) — skill metadata and guide index
+- [`bcl/`](bcl) — AXIOM-only BCL static library projects (CSV)
 - [`demo/`](demo) — PCA, MLP and SIMD demo projects
 - [`test/`](test) — test fixtures and `run-tests.ps1`

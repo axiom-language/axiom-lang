@@ -576,7 +576,7 @@ try {
     Check "CsvTest AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
     Check "CsvTest exports 9 APIs" (@($j.exports).Count -eq 9)
     $csvTestIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
-    Check "CsvTest IR declares referenced BCL functions" ($csvTestIrText -like '*declare ptr @axm_fn_csv_read_file*' -and $csvTestIrText -like '*declare ptr @axm_fn_csv_row_count*')
+    Check "CsvTest IR declares referenced BCL functions" ($csvTestIrText -like '*declare ptr @axm_fn_csv_read_file*' -and $csvTestIrText -like '*declare i64 @axm_fn_csv_row_count*')
     $csvInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
     Check "CsvTest VB interop reads BCL-backed APIs" ($csvInteropText -like "*Public Function csv_test_iris_features(path As String, dst As Double(), max_rows As Long) As Long*" -and $csvInteropText -like "*Public Function csv_test_roundtrip(path As String, tmp_path As String) As Boolean*")
 
