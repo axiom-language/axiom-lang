@@ -447,6 +447,23 @@ AXM_EXPORT const char* axm_str_f64(double x) {
     return axm_str_dup(buf);
 }
 
+AXM_EXPORT const char* axm_str_f32(float xf) {
+    double x = (double)xf;
+    if (isnan(x)) return "nan";
+    if (isinf(x)) return signbit(x) ? "-inf" : "inf";
+    if (x == 0.0f) return signbit(x) ? "-0.0" : "0.0";
+    char buf[64];
+    for (int p = 1; p <= 9; ++p) {
+        snprintf(buf, sizeof(buf), "%.*g", p, x);
+        if (strtof(buf, NULL) == xf) break;
+    }
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E')) {
+        size_t n = strlen(buf);
+        if (n + 2 < sizeof(buf)) { buf[n] = '.'; buf[n + 1] = '0'; buf[n + 2] = 0; }
+    }
+    return axm_str_dup(buf);
+}
+
 AXM_EXPORT const char* axm_str_bool(int64_t b) {
     return b ? "true" : "false";
 }
@@ -1753,4 +1770,56 @@ AXM_EXPORT void axm_ref_set(void* p, int64_t word) {
 AXM_EXPORT void axm_free(void* p) {
     /* Reserved for future use; AXIOM containers live for the process lifetime. */
     (void)p;
+}
+
+AXM_EXPORT void axm_fmt_opt(void* sb, void* opt, void* fn) {
+    if (!opt) {
+        axm_sb_add_str(sb, "None");
+        return;
+    }
+    AxFmt f = (AxFmt)fn;
+    axm_sb_add_str(sb, "(Some ");
+    f(sb, *(int64_t*)opt);
+    axm_sb_add_str(sb, ")");
+}
+
+AXM_EXPORT void axm_fmt_res(void* sb, void* res, void* okfn, void* errfn) {
+    if (!res) axm_trap("invalid Res value");
+    AxRes* r = (AxRes*)res;
+    AxFmt f = (AxFmt)(r->tag == 0 ? okfn : errfn);
+    axm_sb_add_str(sb, r->tag == 0 ? "(Ok " : "(Err ");
+    f(sb, r->val);
+    axm_sb_add_str(sb, ")");
+}
+
+AXM_EXPORT int64_t axm_eq_opt(void* a, void* b, void* eq) {
+    if (a == b) return 1;
+    if (!a || !b) return 0;
+    return call2(eq, *(int64_t*)a, *(int64_t*)b);
+}
+
+AXM_EXPORT int64_t axm_eq_res(void* a, void* b, void* okeq, void* erreq) {
+    if (a == b) return 1;
+    if (!a || !b) return 0;
+    AxRes* ra = (AxRes*)a;
+    AxRes* rb = (AxRes*)b;
+    if (ra->tag != rb->tag) return 0;
+    return call2(ra->tag == 0 ? okeq : erreq, ra->val, rb->val);
+}
+
+AXM_EXPORT int32_t axm_cmp_opt(void* a, void* b, void* cmp) {
+    if (a == b) return 1;
+    if (!a) return 0;
+    if (!b) return 2;
+    return (int32_t)call2(cmp, *(int64_t*)a, *(int64_t*)b);
+}
+
+AXM_EXPORT int32_t axm_cmp_res(void* a, void* b, void* okcmp, void* errcmp) {
+    if (a == b) return 1;
+    if (!a) return 0;
+    if (!b) return 2;
+    AxRes* ra = (AxRes*)a;
+    AxRes* rb = (AxRes*)b;
+    if (ra->tag != rb->tag) return ra->tag < rb->tag ? 0 : 2;
+    return (int32_t)call2(ra->tag == 0 ? okcmp : errcmp, ra->val, rb->val);
 }

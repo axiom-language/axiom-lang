@@ -501,10 +501,10 @@ Namespace CodeGen
                 result = InferDecimalLiteral(DirectCast(expr, DecimalLiteralExprNode))
             ElseIf TypeOf expr Is StringLiteralExprNode Then
                 result = AxType.StrType
+            ElseIf TypeOf expr Is CharLiteralExprNode Then
+                result = AxType.CharType
             ElseIf TypeOf expr Is BoolLiteralExprNode Then
                 result = AxType.BoolType
-            ElseIf TypeOf expr Is CharLiteralExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "Char literals are not supported by the LLVM backend yet", "use Str or Int values")
             ElseIf TypeOf expr Is NameExprNode Then
                 result = InferName(DirectCast(expr, NameExprNode), scope)
             ElseIf TypeOf expr Is CallExprNode Then
@@ -516,7 +516,7 @@ Namespace CodeGen
             ElseIf TypeOf expr Is LetExprNode Then
                 result = InferLet(DirectCast(expr, LetExprNode), scope)
             ElseIf TypeOf expr Is FnExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "first-class fn expressions/closures are not supported by the LLVM backend yet", "define a named top-level function with defn instead")
+                result = InferFnExpr(DirectCast(expr, FnExprNode), scope)
             ElseIf TypeOf expr Is LoopExprNode Then
                 result = InferLoop(DirectCast(expr, LoopExprNode), scope)
             ElseIf TypeOf expr Is RecurExprNode Then
@@ -524,11 +524,11 @@ Namespace CodeGen
             ElseIf TypeOf expr Is ForExprNode Then
                 result = InferFor(DirectCast(expr, ForExprNode), scope)
             ElseIf TypeOf expr Is ForCollectExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "for_collect / Vec values are not supported by the LLVM backend yet", "use loop/recur with Int accumulators or for over range")
+                result = InferForCollect(DirectCast(expr, ForCollectExprNode), scope)
             ElseIf TypeOf expr Is WhileExprNode Then
                 result = InferWhile(DirectCast(expr, WhileExprNode), scope)
             ElseIf TypeOf expr Is MatchExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "match and algebraic data types are not supported by the LLVM backend yet", "use if/cond for the current backend")
+                result = InferMatchExpr(DirectCast(expr, MatchExprNode), scope)
             ElseIf TypeOf expr Is CondExprNode Then
                 result = InferCond(DirectCast(expr, CondExprNode), scope)
             ElseIf TypeOf expr Is LogicalExprNode Then
@@ -537,8 +537,12 @@ Namespace CodeGen
                 result = InferAt(DirectCast(expr, AtExprNode), scope)
             ElseIf TypeOf expr Is SetExprNode Then
                 result = InferSet(DirectCast(expr, SetExprNode), scope)
-            ElseIf TypeOf expr Is VecLiteralExprNode OrElse TypeOf expr Is MapLiteralExprNode OrElse TypeOf expr Is SetLiteralExprNode Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "collection literals are not supported by the LLVM backend yet", "the current backend has no Vec/Map/Set runtime")
+            ElseIf TypeOf expr Is VecLiteralExprNode Then
+                result = InferVecLiteral(DirectCast(expr, VecLiteralExprNode), Nothing, scope)
+            ElseIf TypeOf expr Is MapLiteralExprNode Then
+                result = InferMapLiteral(DirectCast(expr, MapLiteralExprNode), Nothing, scope)
+            ElseIf TypeOf expr Is SetLiteralExprNode Then
+                result = InferSetLiteral(DirectCast(expr, SetLiteralExprNode), Nothing, scope)
             Else
                 Fail(expr.Span, DiagnosticCodes.IRUnsupported, "unsupported expression '" & expr.GetType().Name & "' in LLVM backend", Nothing)
             End If
@@ -589,26 +593,84 @@ Namespace CodeGen
         End Function
 
         Private Function InferName(expr As NameExprNode, scope As InferScope) As AxType
-            If expr.Kind <> IdentifierKind.ValueIdentifier Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
-                     "only value identifiers are supported as value expressions in the LLVM backend (found " & expr.Kind.ToString() & " '" & expr.Text & "')",
-                     "constructors, field accessors, qualified names and symbolic operators-as-values are not supported yet")
+            Dim lookupName = expr.Text
+            If expr.Kind = IdentifierKind.Qualified AndAlso Not String.IsNullOrEmpty(expr.MemberName) Then
+                lookupName = expr.MemberName
             End If
-            Dim localType As AxType = Nothing
-            If scope.TryLookup(expr.Text, localType) Then Return localType
-            Dim g As GlobalBinding = Nothing
-            If _globals.TryGetValue(expr.Text, g) Then Return g.ValueType
-            Fail(expr.Span, DiagnosticCodes.IRUndefinedName, "undefined variable '" & expr.Text & "'", "bind it with let/loop/defn parameters or declare a top-level def")
+            If expr.Kind = IdentifierKind.ValueIdentifier OrElse expr.Kind = IdentifierKind.Qualified Then
+                Dim localType As AxType = Nothing
+                If scope.TryLookup(lookupName, localType) Then Return localType
+                Dim g As GlobalBinding = Nothing
+                If _globals.TryGetValue(lookupName, g) Then Return g.ValueType
+                Dim sig As FunctionSignature = Nothing
+                If _functions.TryGetValue(lookupName, sig) Then
+                    Dim ft = AxType.FunctionOf(sig.ParameterTypes, sig.ReturnType)
+                    _exprFunctionTargets(expr) = "top:" & sig.Name
+                    Return ft
+                End If
+                Select Case lookupName
+                    Case "pi" : Return AxType.FloatType(IRType.Double)
+                    Case "inf" : Return AxType.FloatType(IRType.Double)
+                    Case "nan" : Return AxType.FloatType(IRType.Double)
+                End Select
+                Fail(expr.Span, DiagnosticCodes.IRUndefinedName, "undefined variable '" & expr.Text & "'", "bind it with let/loop/defn parameters or declare a top-level def")
+                Return AxType.BottomType
+            End If
+            If expr.Kind = IdentifierKind.TypeOrConstructor Then
+                Select Case expr.Text
+                    Case "Lt", "Eq", "Gt"
+                        Return AxType.OrderingType
+                    Case "None"
+                        Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "cannot infer the type of None without an expected (Opt T) type",
+                             "annotate the binding or pass None where (Opt T) is expected")
+                    Case "Nil"
+                        Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "cannot infer the type of Nil without an expected (List T) type",
+                             "annotate the binding or pass Nil where (List T) is expected")
+                    Case Else
+                        If IsBuiltinConstructorName(expr.Text) Then
+                            Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "constructor '" & expr.Text & "' must be applied to its field arguments", Nothing)
+                        End If
+                End Select
+            End If
+            Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                 "only value identifiers, constructors and function names are supported as value expressions (found " & expr.Kind.ToString() & " '" & expr.Text & "')",
+                 "symbolic operators can be used as values only where a concrete function type is expected")
             Return AxType.BottomType
+        End Function
+
+        Friend Shared Function IsBuiltinConstructorName(name As String) As Boolean
+            Select Case name
+                Case "Some", "None", "Ok", "Err", "Nil", "Cons"
+                    Return True
+            End Select
+            Return False
         End Function
 
         Private Function InferCall(expr As CallExprNode, scope As InferScope) As AxType
             Dim name = DirectCastName(expr.Callee)
             If name Is Nothing Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported,
-                     "only direct calls to named functions and builtins are supported by the LLVM backend",
-                     "first-class function values/closures are not supported yet")
+                Dim ctorName = ConstructorCallName(expr.Callee)
+                If ctorName IsNot Nothing Then
+                    Return InferBuiltinConstructorCall(ctorName, expr, scope)
+                End If
+                Dim calleeType = InferExpr(expr.Callee, scope)
+                If Not calleeType.IsFunction Then
+                    Fail(expr.Span, DiagnosticCodes.IRUnsupported,
+                         "call target is not a function (found " & calleeType.Describe() & ")",
+                         "functions are called directly by name or through a value of function type (-> ...)")
+                End If
+                If expr.Arguments.Count <> calleeType.FunctionParameters.Count Then
+                    Fail(expr.Span, DiagnosticCodes.IRTypeMismatch,
+                         "function value expects " & calleeType.FunctionParameters.Count.ToString() & " argument(s), found " & expr.Arguments.Count.ToString(), Nothing)
+                End If
+                For i As Integer = 0 To expr.Arguments.Count - 1
+                    InferExprExpected(expr.Arguments(i), calleeType.FunctionParameters(i), scope, "argument " & (i + 1).ToString() & " of function value")
+                Next
+                Return calleeType.FunctionReturn
             End If
+
+            Dim stdResult As AxType = Nothing
+            If TryInferStdCall(name, expr, scope, stdResult) Then Return stdResult
 
             Dim simdResult As AxType = Nothing
             If TryInferSimdCall(name, expr, scope, simdResult) Then Return simdResult
@@ -651,8 +713,6 @@ Namespace CodeGen
                     Dim argT = InferExpr(expr.Arguments(0), scope)
                     EnsureAssignable(AxType.BoolType, argT, expr.Arguments(0).Span, "assert! condition")
                     Return AxType.UnitType
-                Case "pow", "gcd", "lcm", "floor", "ceil", "round", "trunc", "exp", "log", "sin", "cos", "tan", "total_cmp", "nan?"
-                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "builtin '" & name & "' is not supported by the LLVM backend yet", "only the current backend subset is available")
             End Select
 
             Dim sig As FunctionSignature = Nothing
@@ -665,10 +725,15 @@ Namespace CodeGen
                      "check the defn signature")
             End If
             For i As Integer = 0 To expr.Arguments.Count - 1
-                Dim at = InferExpr(expr.Arguments(i), scope)
-                EnsureAssignable(sig.ParameterTypes(i), at, expr.Arguments(i).Span, "argument " & (i + 1).ToString() & " of '" & name & "'")
+                InferExprExpected(expr.Arguments(i), sig.ParameterTypes(i), scope, "argument " & (i + 1).ToString() & " of '" & name & "'")
             Next
             Return sig.ReturnType
+        End Function
+
+        Private Shared Function ConstructorCallName(node As ExprNode) As String
+            Dim n = TryCast(node, NameExprNode)
+            If n IsNot Nothing AndAlso n.Kind = IdentifierKind.TypeOrConstructor Then Return n.Text
+            Return Nothing
         End Function
 
         Private Function DirectCastName(node As ExprNode) As String
@@ -779,15 +844,10 @@ Namespace CodeGen
                 Return AxType.VectorOf(AxType.BoolType, t.LaneCount)
             End If
 
-            If t.Kind = AxKind.Str Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "comparison '" & name & "' on Str is not supported by the LLVM backend yet", "compare Int/Bool/F64 values")
-            End If
-            If t.Kind = AxKind.Bool AndAlso name <> "=" AndAlso name <> "!=" Then
+            If t.IsBool AndAlso name <> "=" AndAlso name <> "!=" Then
                 Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "Bool supports only = and != comparisons", Nothing)
             End If
-            If Not t.IsNumeric AndAlso Not t.IsBool Then
-                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "unsupported operand type " & t.Describe() & " for comparison", Nothing)
-            End If
+            EnsureStdComparable(t, expr.Span, "comparison '" & name & "'")
             Return AxType.BoolType
         End Function
 
@@ -894,53 +954,109 @@ Namespace CodeGen
         End Function
 
         Private Function InferAt(expr As AtExprNode, scope As InferScope) As AxType
-            If expr.Arguments.Count <> 2 Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at currently requires exactly (at array index) or (at vector lane)",
-                     "only one-dimensional (Arr F64) / (Vec F64) indexing and constant SIMD lane access are supported by the LLVM backend")
+            If expr.Arguments.Count < 1 Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "at requires at least one argument", "examples: (at arr i), (at str i), (at map key), (at ref)")
             End If
-            Dim arrType = InferExpr(expr.Arguments(0), scope)
-            If arrType.IsVector Then
-                Dim laneExpr = expr.Arguments(1)
-                Dim laneLiteral = TryCast(laneExpr, IntegerLiteralExprNode)
+            Dim current = InferExpr(expr.Arguments(0), scope)
+            If expr.Arguments.Count = 1 Then
+                If current.IsRef Then Return current.ElementType
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "at requires an index for " & current.Describe() & " (only Ref allows (at r))", Nothing)
+            End If
+            For k As Integer = 1 To expr.Arguments.Count - 1
+                current = InferIndexStep(current, expr.Arguments(k), expr.Span, scope)
+            Next
+            Return current
+        End Function
+
+        Private Function InferIndexStep(baseType As AxType, indexExpr As ExprNode, exprSpan As SourceSpan, scope As InferScope) As AxType
+            If baseType.IsVector Then
+                Dim laneLiteral = TryCast(indexExpr, IntegerLiteralExprNode)
                 If laneLiteral Is Nothing Then
-                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch,
+                    Fail(indexExpr.Span, DiagnosticCodes.IRTypeMismatch,
                          "at on a SIMD vector requires a compile-time integer literal lane index",
-                         "use a constant lane index in [0, " & (arrType.LaneCount - 1).ToString() & "]")
+                         "use a constant lane index in [0, " & (baseType.LaneCount - 1).ToString() & "]")
                 End If
-                Dim laneType = InferExpr(laneExpr, scope)
+                Dim laneType = InferExpr(indexExpr, scope)
                 If Not laneType.IsInteger Then
-                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch, "SIMD lane index must be an integer literal, found " & laneType.Describe(), Nothing)
+                    Fail(indexExpr.Span, DiagnosticCodes.IRTypeMismatch, "SIMD lane index must be an integer literal, found " & laneType.Describe(), Nothing)
                 End If
-                If laneLiteral.Value < 0 OrElse laneLiteral.Value > arrType.LaneCount - 1 Then
-                    Fail(laneExpr.Span, DiagnosticCodes.IRTypeMismatch,
-                         "SIMD lane index " & laneLiteral.RawText & " is out of range for a " & arrType.LaneCount.ToString() & "-lane vector",
-                         "use a constant lane index in [0, " & (arrType.LaneCount - 1).ToString() & "]")
+                If laneLiteral.Value < 0 OrElse laneLiteral.Value > baseType.LaneCount - 1 Then
+                    Fail(indexExpr.Span, DiagnosticCodes.IRTypeMismatch,
+                         "SIMD lane index " & laneLiteral.RawText & " is out of range for a " & baseType.LaneCount.ToString() & "-lane vector",
+                         "use a constant lane index in [0, " & (baseType.LaneCount - 1).ToString() & "]")
                 End If
-                Return arrType.LaneType
+                Return baseType.LaneType
             End If
-            If Not arrType.IsArray Then
-                Fail(expr.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "at currently supports only Arr/Vec arrays and SIMD vectors, found " & arrType.Describe(),
-                     "pass a caller-provided (Arr F64) parameter and index it with (at arr index)")
+            If baseType.IsVec OrElse baseType.IsArray Then
+                Dim idxType = InferExpr(indexExpr, scope)
+                RequireArrayIndex(idxType, indexExpr.Span, "at index")
+                Return baseType.ElementType
             End If
-            Dim idxType = InferExpr(expr.Arguments(1), scope)
-            RequireArrayIndex(idxType, expr.Arguments(1).Span, "at index")
-            Return arrType.ElementType
+            If baseType.IsStr Then
+                Dim idxType = InferExpr(indexExpr, scope)
+                RequireArrayIndex(idxType, indexExpr.Span, "at string index")
+                Return AxType.CharType
+            End If
+            If baseType.IsBytes Then
+                Dim idxType = InferExpr(indexExpr, scope)
+                RequireArrayIndex(idxType, indexExpr.Span, "at bytes index")
+                Return AxType.IntegerType(IRType.I8)
+            End If
+            If baseType.IsMap Then
+                Dim keyType = InferExprExpected(indexExpr, baseType.ElementType, scope, "map key lookup")
+                Return baseType.ValueType
+            End If
+            If baseType.IsTuple Then
+                Dim lit = TryCast(indexExpr, IntegerLiteralExprNode)
+                If lit Is Nothing Then
+                    Fail(indexExpr.Span, DiagnosticCodes.IRTypeMismatch, "at on a Tuple requires a compile-time integer literal index", Nothing)
+                End If
+                InferExpr(indexExpr, scope)
+                If lit.Value < 0 OrElse lit.Value >= baseType.TupleElements.Count Then
+                    Fail(indexExpr.Span, DiagnosticCodes.IRTypeMismatch, "tuple index " & lit.RawText & " is out of range", Nothing)
+                End If
+                Return baseType.TupleElements(CInt(lit.Value))
+            End If
+            If baseType.IsOpt Then
+                Fail(exprSpan, DiagnosticCodes.IRTypeMismatch, "Opt values are not indexable; use match or at on the contained value", Nothing)
+            End If
+            Fail(exprSpan, DiagnosticCodes.IRTypeMismatch, "type " & baseType.Describe() & " is not indexable with at", "at supports Vec, Arr, Str, Bytes, Map, Tuple, Ref and SIMD vectors")
+            Return AxType.BottomType
         End Function
 
         Private Function InferSet(expr As SetExprNode, scope As InferScope) As AxType
             Dim place = TryCast(expr.Target, AtPlaceNode)
-            If place Is Nothing OrElse place.Arguments.Count <> 2 Then
-                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! currently supports only (set! (at array index) value)",
-                     "the LLVM backend supports mutation only on caller-provided Arr/Vec elements")
+            If place Is Nothing OrElse place.Arguments.Count < 1 Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "set! requires a place of the form (at ...)", "example: (set! (at v i) value)")
             End If
-            Dim arrType = InferExpr(place.Arguments(0), scope)
-            If Not arrType.IsArray Then
-                Fail(place.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "set! currently supports only Arr/Vec arrays, found " & arrType.Describe(), Nothing)
+            Dim containerType = InferExpr(place.Arguments(0), scope)
+            If containerType.IsRef Then
+                If place.Arguments.Count <> 1 Then
+                    Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "Ref place must be (at r) with no index", Nothing)
+                End If
+                InferExprExpected(expr.Value, containerType.ElementType, scope, "Ref assignment")
+                Return AxType.UnitType
             End If
-            Dim idxType = InferExpr(place.Arguments(1), scope)
-            RequireArrayIndex(idxType, place.Arguments(1).Span, "set! index")
-            Dim valType = InferExpr(expr.Value, scope)
-            EnsureAssignable(arrType.ElementType, valType, expr.Value.Span, "array element assignment")
+            If place.Arguments.Count <> 2 Then
+                Fail(expr.Span, DiagnosticCodes.IRUnsupported, "set! currently supports one-level (at container index) places in the LLVM backend",
+                     "assign directly to a Vec/Arr/Map/Ref element; chained nested places are not supported yet")
+            End If
+            Dim indexExpr = place.Arguments(1)
+            If containerType.IsArray OrElse containerType.IsVec Then
+                Dim idxType = InferExpr(indexExpr, scope)
+                RequireArrayIndex(idxType, indexExpr.Span, "set! index")
+                InferExprExpected(expr.Value, containerType.ElementType, scope, "element assignment")
+                Return AxType.UnitType
+            End If
+            If containerType.IsMap Then
+                InferExprExpected(indexExpr, containerType.ElementType, scope, "set! map key")
+                InferExprExpected(expr.Value, containerType.ValueType, scope, "set! map value")
+                Return AxType.UnitType
+            End If
+            If containerType.IsStr OrElse containerType.IsList OrElse containerType.IsTuple OrElse containerType.IsSet OrElse containerType.IsOpt OrElse containerType.IsRes Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "type " & containerType.Describe() & " is immutable or not assignable with set!", Nothing)
+            End If
+            Fail(place.Arguments(0).Span, DiagnosticCodes.IRUnsupported, "set! does not support " & containerType.Describe(), Nothing)
             Return AxType.UnitType
         End Function
 
@@ -956,12 +1072,16 @@ Namespace CodeGen
                 If child.Vars.ContainsKey(binding.Name) Then
                     Fail(binding.Span, DiagnosticCodes.IRUnsupported, "duplicate let binding '" & binding.Name & "'", "binding names must be unique (no shadowing)")
                 End If
-                Dim vt = InferExpr(binding.Value, child)
-                Dim varType As AxType = vt
+                Dim vt As AxType
+                Dim varType As AxType
                 If binding.TypeAnnotation IsNot Nothing Then
                     Dim expected = ResolveType(binding.TypeAnnotation, binding.TypeAnnotation.Span, "let binding '" & binding.Name & "'")
+                    vt = InferExprExpected(binding.Value, expected, child, "let binding '" & binding.Name & "'")
                     EnsureAssignable(expected, vt, binding.Value.Span, "let binding '" & binding.Name & "'")
                     varType = expected
+                Else
+                    vt = InferExpr(binding.Value, child)
+                    varType = vt
                 End If
                 If varType.IsVoid Then
                     Fail(binding.Span, DiagnosticCodes.IRUnsupported, "let binding '" & binding.Name & "' must have a value type", "Unit/unreachable values cannot be bound to variables")
@@ -978,12 +1098,16 @@ Namespace CodeGen
                 If child.Vars.ContainsKey(binding.Name) Then
                     Fail(binding.Span, DiagnosticCodes.IRUnsupported, "duplicate loop binding '" & binding.Name & "'", "binding names must be unique (no shadowing)")
                 End If
-                Dim vt = InferExpr(binding.Value, child)
-                Dim varType As AxType = vt
+                Dim vt As AxType
+                Dim varType As AxType
                 If binding.TypeAnnotation IsNot Nothing Then
                     Dim expected = ResolveType(binding.TypeAnnotation, binding.TypeAnnotation.Span, "loop binding '" & binding.Name & "'")
+                    vt = InferExprExpected(binding.Value, expected, child, "loop binding '" & binding.Name & "'")
                     EnsureAssignable(expected, vt, binding.Value.Span, "loop binding '" & binding.Name & "'")
                     varType = expected
+                Else
+                    vt = InferExpr(binding.Value, child)
+                    varType = vt
                 End If
                 If varType.IsVoid Then
                     Fail(binding.Span, DiagnosticCodes.IRUnsupported, "loop binding '" & binding.Name & "' must have a value type", "Unit/unreachable values cannot be bound to variables")
@@ -1017,19 +1141,67 @@ Namespace CodeGen
         End Function
 
         Private Function InferFor(expr As ForExprNode, scope As InferScope) As AxType
-            InferRangeCollection(expr.Collection, scope)
-            Dim binderName As String = Nothing
-            Dim vp = TryCast(expr.Pattern, VariablePatternNode)
-            If vp IsNot Nothing Then
-                binderName = vp.Name
-            ElseIf Not (TypeOf expr.Pattern Is WildcardPatternNode) Then
-                Fail(expr.Pattern.Span, DiagnosticCodes.IRUnsupported, "for binder must be a simple variable or _ in the LLVM backend", "destructuring patterns in for binders are not supported yet")
-            End If
+            Dim elemType = InferIterableElementType(expr.Collection, scope)
             Dim child As New InferScope(scope)
-            If binderName IsNot Nothing Then child.Vars(binderName) = AxType.IntegerType(IRType.I64)
+            BindIterationPattern(expr.Pattern, elemType, child)
             InferExprList(expr.Body, child)
             Return AxType.UnitType
         End Function
+
+        Private Function InferForCollect(expr As ForCollectExprNode, scope As InferScope) As AxType
+            Dim elemType = InferIterableElementType(expr.Collection, scope)
+            Dim child As New InferScope(scope)
+            BindIterationPattern(expr.Pattern, elemType, child)
+            Dim bodyType = InferExpr(expr.Body, child)
+            If bodyType.IsVoid Then
+                Fail(expr.Body.Span, DiagnosticCodes.IRTypeMismatch, "for_collect body must produce a value", Nothing)
+            End If
+            Return AxType.VecOf(bodyType)
+        End Function
+
+        Private Function InferIterableElementType(collection As ExprNode, scope As InferScope) As AxType
+            Dim callExpr = TryCast(collection, CallExprNode)
+            If callExpr IsNot Nothing AndAlso DirectCastName(callExpr.Callee) = "range" Then
+                InferRangeCollection(collection, scope)
+                Return AxType.IntegerType(IRType.I64)
+            End If
+            Dim ct = InferExpr(collection, scope)
+            If ct.IsVec OrElse ct.IsList OrElse ct.IsSet Then Return ct.ElementType
+            If ct.IsMap Then Return AxType.TupleOf({ct.ElementType, ct.ValueType})
+            If ct.IsStr OrElse ct.IsBytes Then
+                Fail(collection.Span, DiagnosticCodes.IRTypeMismatch, ct.Describe() & " is not iterated directly",
+                     "use (for (x (chars s)) ...) for character iteration")
+            End If
+            Fail(collection.Span, DiagnosticCodes.IRTypeMismatch, "for/for_collect cannot iterate over " & ct.Describe(),
+                 "iterable collections are Vec, List, Set, Map and (range ...)")
+            Return AxType.BottomType
+        End Function
+
+        Private Sub BindIterationPattern(pattern As PatternNode, elemType As AxType, scope As InferScope)
+            Dim vp = TryCast(pattern, VariablePatternNode)
+            If vp IsNot Nothing Then
+                scope.Vars(vp.Name) = elemType
+                Return
+            End If
+            If TypeOf pattern Is WildcardPatternNode Then Return
+            Dim tup = TryCast(pattern, TuplePatternNode)
+            If tup IsNot Nothing Then
+                If Not elemType.IsTuple OrElse elemType.TupleElements.Count <> tup.Elements.Count Then
+                    Fail(pattern.Span, DiagnosticCodes.IRTypeMismatch, "tuple pattern does not match iterable element type " & elemType.Describe(), Nothing)
+                End If
+                For i As Integer = 0 To tup.Elements.Count - 1
+                    BindIterationPattern(tup.Elements(i), elemType.TupleElements(i), scope)
+                Next
+                Return
+            End If
+            Dim asPat = TryCast(pattern, AsPatternNode)
+            If asPat IsNot Nothing Then
+                scope.Vars(asPat.Name) = elemType
+                BindIterationPattern(asPat.Pattern, elemType, scope)
+                Return
+            End If
+            Fail(pattern.Span, DiagnosticCodes.IRUnsupported, "for binder must be an irrefutable variable, _, (as x p) or tuple pattern", Nothing)
+        End Sub
 
         Private Sub InferRangeCollection(collection As ExprNode, scope As InferScope)
             Dim callExpr = TryCast(collection, CallExprNode)
