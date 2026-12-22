@@ -211,3 +211,24 @@ The `axiom-bcl` repository submodule (`bcl/`) hosts AXIOM-language BCL projects 
   dotnet build demo/VbStatsDemo/VbStatsDemo.vbproj
   demo/VbStatsDemo/bin/Debug/net10.0/VbStatsDemo.exe
   ```
+
+### 9.12 AXIOM BCL — Tensor (TensorFlow-like FP64/FP32 tensors)
+`bcl/src/Tensor/Tensor.axproj` (`Axiom.BCL.Tensor`, `outputType: "staticLibrary"`) provides an immutable tensor library written entirely in AXIOM (independent of the CSV/DataFrame/Stats layers). Tensors are `(Tuple (Vec Int) (Vec F64))` / `(Tuple (Vec Int) (Vec F32))` as `[shape, flat row-major data]` (rank-0 scalars use an empty shape and one value); every operator copies shape/data and returns a new tensor.
+
+- **Creation**: `tensor_f64_new(shape, values)`, `zeros`, `ones`, `full`, `scalar`, `vector`, `eye(n)`, `arange(start, stop, step)`, `from_rows(rows)` (all mirrored as `tensor_f32_*`).
+- **Metadata / cast**: `shape`, `ndim`, `size`, `dtype` (`"F64"`/`"F32"`), `to_vec`, `item`, `tensor_f64_to_f32`, `tensor_f32_to_f64`.
+- **Elementwise binary with NumPy/TensorFlow broadcasting** (trailing dimensions, scalar rank-0 included): `add`, `sub`, `mul`, `div`, `maximum`, `minimum`, `pow` (real exponent; negative bases supported for integer exponents).
+- **Unary and activations**: `neg`, `abs`, `sqrt`, `exp`, `log`, `sin`, `cos`, `square`, `reciprocal`, `relu`, `sigmoid`, `tanh`, `softmax` (last axis, max-subtracted for numerical stability).
+- **Linear algebra**: `matmul` (rank-2), `dot` (rank-1 -> rank-0), `transpose` (reverses all axes; standard matrix transpose at rank 2), `reshape` (supports one `-1` inferred dimension).
+- **Reductions**: `reduce_sum`, `reduce_mean`, `reduce_max`, `reduce_min`, `reduce_prod` (all-element -> rank-0); `sum_axis`, `mean_axis`, `max_axis`, `min_axis` (remove the selected axis; negative axes allowed).
+- **Indexing**: `at(indices)` (negative indices allowed), `slice(starts, sizes)`, `row(i)`, `concat(other, axis)`.
+- **Comparison**: `all_equal`, `all_close(rtol, atol)`.
+- **FP32**: native `F32` arithmetic in tensors (elementwise math helpers delegate to F64 per the backend's float math builtins and round back to F32); casts between F64 and F32 preserve shape.
+- **Demo/test**: `demo/TensorAxiom/TensorDemo.axproj` references the Tensor BCL, exports VB-friendly wrappers (creation, broadcasting, unary ops, matmul, transpose/reshape, reductions, slice/row/concat/at, softmax, broadcast-bias MLP forward, f32 math/matmul) and an AXIOM selfcheck; `demo/VbTensorDemo/VbTensorDemo.vbproj` validates 255 assertions against analytic reference values and FP32 rounding.
+- **Build/run**:
+  ```bash
+  axc build bcl/src/Tensor/Tensor.axproj
+  axc build demo/TensorAxiom/TensorDemo.axproj
+  dotnet build demo/VbTensorDemo/VbTensorDemo.vbproj
+  demo/VbTensorDemo/bin/Debug/net10.0/VbTensorDemo.exe
+  ```
