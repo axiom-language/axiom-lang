@@ -702,6 +702,19 @@ Namespace CodeGen
                 Return EmitClosureCall(ctx, closure, fnType, argVals)
             End If
 
+            Dim localFnSlot = ctx.LookupVariable(name)
+            If localFnSlot IsNot Nothing AndAlso localFnSlot.ValueType.IsFunction Then
+                Dim closure = EmitLoad(ctx, localFnSlot.Slot, IRType.Ptr)
+                Dim argVals = EvalArgs(ctx, callExpr)
+                Return EmitClosureCall(ctx, closure, localFnSlot.ValueType, argVals)
+            End If
+            Dim globalFn As GlobalBinding = Nothing
+            If _globals.TryGetValue(name, globalFn) AndAlso globalFn.ValueType.IsFunction Then
+                Dim closure = EmitLoad(ctx, New IRGlobalRef(globalFn.IRName), IRType.Ptr)
+                Dim argVals = EvalArgs(ctx, callExpr)
+                Return EmitClosureCall(ctx, closure, globalFn.ValueType, argVals)
+            End If
+
             Dim stdHandled As Boolean = False
             Dim stdValue As IRValue = Nothing
             If TryEmitStdCall(ctx, name, callExpr, stdValue, stdHandled) Then Return stdValue

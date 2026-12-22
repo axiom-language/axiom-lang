@@ -160,6 +160,10 @@ Namespace CodeGen
         Friend Function EmitStdNameExpr(ctx As FunctionContext, expr As NameExprNode) As IRValue
             Dim lookupName = expr.Text
             If expr.Kind = IdentifierKind.Qualified AndAlso Not String.IsNullOrEmpty(expr.MemberName) Then lookupName = expr.MemberName
+            If expr.Kind <> IdentifierKind.TypeOrConstructor Then
+                Dim target As String = Nothing
+                If _exprFunctionTargets.TryGetValue(expr, target) Then Return GetValueClosure(ctx, target)
+            End If
             If expr.Kind = IdentifierKind.ValueIdentifier OrElse expr.Kind = IdentifierKind.Qualified Then
                 Dim slot = ctx.LookupVariable(lookupName)
                 If slot IsNot Nothing Then Return EmitLoad(ctx, slot.Slot, slot.ValueType.IRType)

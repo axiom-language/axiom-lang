@@ -681,6 +681,16 @@ Namespace CodeGen
                 Return calleeType.FunctionReturn
             End If
 
+            Dim varFnType As AxType = Nothing
+            If scope.TryLookup(name, varFnType) AndAlso varFnType.IsFunction Then
+                Return InferClosureCallExpr(expr, varFnType, scope)
+            End If
+            Dim globalFn As GlobalBinding = Nothing
+            If _globals.TryGetValue(name, globalFn) AndAlso globalFn.ValueType.IsFunction Then
+                InferExpr(expr.Callee, scope)
+                Return InferClosureCallExpr(expr, globalFn.ValueType, scope)
+            End If
+
             Dim stdResult As AxType = Nothing
             If TryInferStdCall(name, expr, scope, stdResult) Then Return stdResult
 
@@ -740,6 +750,17 @@ Namespace CodeGen
                 InferExprExpected(expr.Arguments(i), sig.ParameterTypes(i), scope, "argument " & (i + 1).ToString() & " of '" & name & "'")
             Next
             Return sig.ReturnType
+        End Function
+
+        Private Function InferClosureCallExpr(expr As CallExprNode, fnType As AxType, scope As InferScope) As AxType
+            If expr.Arguments.Count <> fnType.FunctionParameters.Count Then
+                Fail(expr.Span, DiagnosticCodes.IRTypeMismatch,
+                     "function value expects " & fnType.FunctionParameters.Count.ToString() & " argument(s), found " & expr.Arguments.Count.ToString(), Nothing)
+            End If
+            For i As Integer = 0 To expr.Arguments.Count - 1
+                InferExprExpected(expr.Arguments(i), fnType.FunctionParameters(i), scope, "argument " & (i + 1).ToString() & " of function value")
+            Next
+            Return fnType.FunctionReturn
         End Function
 
         Private Shared Function ConstructorCallName(node As ExprNode) As String

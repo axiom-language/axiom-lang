@@ -123,10 +123,34 @@ Namespace CodeGen
         Friend Shared Function IsBuiltinOperatorName(name As String) As Boolean
             Select Case name
                 Case "+", "-", "*", "/", "div", "mod", "min", "max", "abs", "neg",
-                     "=", "!=", "<", "<=", ">", ">=", "not", "xor", "and", "or"
+                     "=", "!=", "<", "<=", ">", ">=", "not", "xor", "and", "or", "cmp"
                     Return True
             End Select
             Return False
+        End Function
+
+        Private Function InferOperatorValueReturnType(opName As String, paramTypes As IReadOnlyList(Of AxType), expr As ExprNode) As AxType
+            Select Case opName
+                Case "+", "-", "*", "/", "div", "mod", "min", "max"
+                    If paramTypes.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "operator '" & opName & "' as a function value expects 2 parameters", Nothing)
+                    Return paramTypes(0)
+                Case "abs", "neg"
+                    If paramTypes.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "operator '" & opName & "' as a function value expects 1 parameter", Nothing)
+                    Return paramTypes(0)
+                Case "=", "!=", "<", "<=", ">", ">="
+                    If paramTypes.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "operator '" & opName & "' as a function value expects 2 parameters", Nothing)
+                    Return AxType.BoolType
+                Case "not"
+                    If paramTypes.Count <> 1 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "operator 'not' expects 1 parameter", Nothing)
+                    Return AxType.BoolType
+                Case "xor", "and", "or"
+                    If paramTypes.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "operator '" & opName & "' expects 2 parameters", Nothing)
+                    Return AxType.BoolType
+                Case "cmp"
+                    If paramTypes.Count <> 2 Then Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "cmp expects 2 parameters", Nothing)
+                    Return AxType.OrderingType
+            End Select
+            Return Nothing
         End Function
 
         Friend Function InferFnExpr(expr As FnExprNode, scope As InferScope, Optional expected As AxType = Nothing) As AxType
@@ -207,6 +231,13 @@ Namespace CodeGen
                 fnType = AxType.FunctionOf(paramTypes, retType)
                 _exprTypes(fn) = fnType
                 Return fnType
+            End If
+            Dim opNameNode = TryCast(expr, NameExprNode)
+            If opNameNode IsNot Nothing AndAlso IsBuiltinOperatorName(opNameNode.Text) Then
+                Dim opRet = InferOperatorValueReturnType(opNameNode.Text, paramTypes, expr)
+                Dim expectedOpType = AxType.FunctionOf(paramTypes, opRet)
+                Dim resolved = InferNameAsFunctionValue(opNameNode, expectedOpType, scope, context)
+                If resolved IsNot Nothing Then Return resolved
             End If
             fnType = InferExpr(expr, scope)
             If Not fnType.IsFunction Then
@@ -544,7 +575,7 @@ Namespace CodeGen
             For i As Integer = 0 To fnType.FunctionParameters.Count - 1
                 parameters.Add(New IRParameter("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64))
             Next
-            Dim ctx = NewHelperFunction("axm_thunk_op_" & SanitizeName(spec.OpName) & "_" & _stdHelperCounter.ToString(CultureInfo.InvariantCulture), IRType.I64, parameters.ToArray())
+            Dim ctx = NewHelperFunction(NextStdHelperName("axm_thunk_op_" & SanitizeName(spec.OpName) & "_"), IRType.I64, parameters.ToArray())
             Dim args As New List(Of IRValue)()
             For i As Integer = 0 To fnType.FunctionParameters.Count - 1
                 Dim w = New IRRegister("w" & i.ToString(CultureInfo.InvariantCulture), IRType.I64)
@@ -604,6 +635,8 @@ Namespace CodeGen
                     result = EmitBinary(ctx, IRBinaryOp.Xor, EmitEqualValues(ctx, args(0), args(1), fnType.FunctionParameters(0)), IRConstant.Bool(True), IRType.I1)
                 Case "<", "<=", ">", ">="
                     result = EmitOrderComparison(ctx, op, args(0), args(1), fnType.FunctionParameters(0))
+                Case "cmp"
+                    result = EmitCompareValues(ctx, args(0), args(1), fnType.FunctionParameters(0))
                 Case Else
                     Fail(DummySpan(), DiagnosticCodes.IRUnsupported, "operator '" & op & "' cannot be used as a function value by the LLVM backend", Nothing)
                     result = Nothing
