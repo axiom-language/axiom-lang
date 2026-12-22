@@ -605,6 +605,121 @@ try {
     if (Test-Path $mlpTemp) { Remove-Item $mlpTemp -Recurse -Force }
 }
 
+# 15. Demo: AXIOM SIMD PCA library project + VB.NET demo consuming bezdekIris.csv.
+$pcaSimdDir = Join-Path $demoDir "PcaSimdAxiom"
+$pcaSimdProj = Join-Path $pcaSimdDir "PcaSimdDemo.axproj"
+$vbPcaSimdDir = Join-Path $demoDir "VbPcaSimdDemo"
+$vbPcaSimdProj = Join-Path $vbPcaSimdDir "VbPcaSimdDemo.vbproj"
+$pcaSimdTemp = Join-Path $here "tmp_pca_simd_dotnet"
+
+try {
+    if (Test-Path $pcaSimdTemp) { Remove-Item $pcaSimdTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $pcaSimdTemp -Force | Out-Null
+    if (Test-Path (Join-Path $pcaSimdDir "bin")) { Remove-Item (Join-Path $pcaSimdDir "bin") -Recurse -Force }
+
+    $r = Invoke-Axc @("build", $pcaSimdProj, "--diags=json")
+    Check "PCA SIMD axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "PCA SIMD axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "PCA SIMD axproj sources" ((@($j.sources) -join ",") -eq "pca_simd.axm")
+    Check "PCA SIMD axproj dll/lib/ir/interop exist" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "PCA SIMD export pca_fit only" ((@($j.exports).Count -eq 1) -and (@($j.exports)[0].name -eq "pca_fit"))
+    Check "PCA SIMD export ABI params" ((@($j.exports)[0].returnType -eq "Void") -and (@($j.exports)[0].parameters.Count -eq 10) -and (@($j.exports)[0].parameters[0].type -eq "F64Array"))
+
+    $pcaSimdIr = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "PCA SIMD IR contains vector ops" ($pcaSimdIr -like '*fadd <4 x double>*' -and $pcaSimdIr -like '*fmul <4 x double>*' -and $pcaSimdIr -like '*load <4 x double>, ptr*')
+    $pcaSimdInterop = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "PCA SIMD interop pins Double arrays" ($pcaSimdInterop -like "*Public Sub pca_fit(*samples As Double()*" -and $pcaSimdInterop -like "*GCHandle.Alloc*GCHandleType.Pinned*")
+
+    if (Test-Path (Join-Path $vbPcaSimdDir "bin")) { Remove-Item (Join-Path $vbPcaSimdDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbPcaSimdDir "obj")) { Remove-Item (Join-Path $vbPcaSimdDir "obj") -Recurse -Force }
+    $dotnetExe = (Get-Command dotnet).Source
+    $pcaSimdBuild = Invoke-Cmd $dotnetExe @("build", $vbPcaSimdProj, "-v", "minimal", "--nologo", "-m:1") $here $pcaSimdTemp
+    Check "VB PCA SIMD demo builds" ($pcaSimdBuild.ExitCode -eq 0)
+    if ($pcaSimdBuild.ExitCode -ne 0) {
+        Write-Host $pcaSimdBuild.StdOut
+        Write-Host $pcaSimdBuild.StdErr
+    } else {
+        $pcaSimdExe = Join-Path $vbPcaSimdDir "bin\Debug\net10.0\VbPcaSimdDemo.exe"
+        Check "VB PCA SIMD demo exe exists" (Test-Path $pcaSimdExe)
+        if (Test-Path $pcaSimdExe) {
+            $pcaSimdRun = Invoke-Cmd $pcaSimdExe @() $vbPcaSimdDir $pcaSimdTemp
+            Check "VB PCA SIMD demo exits 0" ($pcaSimdRun.ExitCode -eq 0)
+            $pcaSimdOut = $pcaSimdRun.StdOut
+            Check "VB PCA SIMD demo reads Iris 150x4" ($pcaSimdOut -like "*Rows: 150, Features (d): 4, Components (k): 4*")
+            Check "VB PCA SIMD demo means" ($pcaSimdOut -like "*D1:     5.84333333*" -and $pcaSimdOut -like "*D4:     1.19933333*")
+            Check "VB PCA SIMD demo PC1 ratio" ($pcaSimdOut -like "*PC1     4.20005343     0.92461872     0.92461872*")
+            Check "VB PCA SIMD demo PC2 ratio" ($pcaSimdOut -like "*PC2     0.24105294     0.05306648     0.97768521*")
+            Check "VB PCA SIMD demo loadings" ($pcaSimdOut -like "*PC1: 0.36138659  -0.08452251  0.85667061  0.35828920*")
+            Check "VB PCA SIMD demo scores" ($pcaSimdOut -like "*-2.68412563*0.31939725*Iris-setosa*")
+            Check "VB PCA SIMD demo self checks" ($pcaSimdOut -like "*PCA SIMD demo checks: 34, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $pcaSimdTemp) { Remove-Item $pcaSimdTemp -Recurse -Force }
+}
+
+# 16. Demo: AXIOM SIMD MLP library project + VB.NET training/inference demo.
+$mlpSimdDir = Join-Path $demoDir "MlpSimdAxiom"
+$mlpSimdProj = Join-Path $mlpSimdDir "MlpSimdDemo.axproj"
+$vbMlpSimdDir = Join-Path $demoDir "VbMlpSimdDemo"
+$vbMlpSimdProj = Join-Path $vbMlpSimdDir "VbMlpSimdDemo.vbproj"
+$mlpSimdTemp = Join-Path $here "tmp_mlp_simd_dotnet"
+
+try {
+    if (Test-Path $mlpSimdTemp) { Remove-Item $mlpSimdTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $mlpSimdTemp -Force | Out-Null
+    if (Test-Path (Join-Path $mlpSimdDir "bin")) { Remove-Item (Join-Path $mlpSimdDir "bin") -Recurse -Force }
+
+    $r = Invoke-Axc @("build", $mlpSimdProj, "--diags=json")
+    Check "MLP SIMD axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "MLP SIMD axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "MLP SIMD axproj sources" ((@($j.sources) -join ",") -eq "mlp_simd.axm")
+    Check "MLP SIMD axproj dll/lib/ir/interop exist" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    $mlpSimdExports = @($j.exports | ForEach-Object { $_.name })
+    Check "MLP SIMD exports three APIs" (@($mlpSimdExports).Count -eq 3 -and ($mlpSimdExports -contains "mlp_init") -and ($mlpSimdExports -contains "mlp_train_epoch") -and ($mlpSimdExports -contains "mlp_predict_proba"))
+
+    $mlpSimdIr = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "MLP SIMD IR contains vector ops" ($mlpSimdIr -like '*fmul <4 x double>*' -and $mlpSimdIr -like '*fsub <4 x double>*' -and $mlpSimdIr -like '*load <4 x double>, ptr*')
+    $mlpSimdInterop = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "MLP SIMD interop training API" ($mlpSimdInterop -like "*Public Function mlp_train_epoch(*w1 As Double()*ws As Double()) As Double*")
+    Check "MLP SIMD interop inference API" ($mlpSimdInterop -like "*Public Sub mlp_predict_proba(*probs As Double()*")
+
+    if (Test-Path (Join-Path $vbMlpSimdDir "bin")) { Remove-Item (Join-Path $vbMlpSimdDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbMlpSimdDir "obj")) { Remove-Item (Join-Path $vbMlpSimdDir "obj") -Recurse -Force }
+    $dotnetExe = (Get-Command dotnet).Source
+    $mlpSimdBuild = Invoke-Cmd $dotnetExe @("build", $vbMlpSimdProj, "-v", "minimal", "--nologo", "-m:1") $here $mlpSimdTemp
+    Check "VB MLP SIMD demo builds" ($mlpSimdBuild.ExitCode -eq 0)
+    if ($mlpSimdBuild.ExitCode -ne 0) {
+        Write-Host $mlpSimdBuild.StdOut
+        Write-Host $mlpSimdBuild.StdErr
+    } else {
+        $mlpSimdExe = Join-Path $vbMlpSimdDir "bin\Debug\net10.0\VbMlpSimdDemo.exe"
+        Check "VB MLP SIMD demo exe exists" (Test-Path $mlpSimdExe)
+        if (Test-Path $mlpSimdExe) {
+            $mlpSimdRun = Invoke-Cmd $mlpSimdExe @() $vbMlpSimdDir $mlpSimdTemp
+            Check "VB MLP SIMD demo exits 0" ($mlpSimdRun.ExitCode -eq 0)
+            $mlpSimdOut = $mlpSimdRun.StdOut
+            Check "VB MLP SIMD demo split" ($mlpSimdOut -like "*Split: train=120, test=30*")
+            Check "VB MLP SIMD demo check summary" ($mlpSimdOut -like "*MLP SIMD demo checks: 7, failures: 0*")
+            Check "VB MLP SIMD demo predicts classes" ($mlpSimdOut -like "*Iris-setosa*" -and $mlpSimdOut -like "*Iris-versicolor*" -and $mlpSimdOut -like "*Iris-virginica*")
+            if ($mlpSimdOut -match 'Test accuracy:\s+([0-9.]+)\s*%') {
+                Check "VB MLP SIMD test accuracy >= 90%" ([double]$Matches[1] -ge 90.0)
+            } else {
+                Check "VB MLP SIMD test accuracy parsed" $false
+            }
+            if ($mlpSimdOut -match 'Train accuracy:\s+([0-9.]+)\s*%') {
+                Check "VB MLP SIMD train accuracy >= 90%" ([double]$Matches[1] -ge 90.0)
+            } else {
+                Check "VB MLP SIMD train accuracy parsed" $false
+            }
+        }
+    }
+} finally {
+    if (Test-Path $mlpSimdTemp) { Remove-Item $mlpSimdTemp -Recurse -Force }
+}
+
 Write-Host ("checks: " + $script:checks + ", failures: " + $script:failures)
 if ($script:failures -gt 0) {
     exit 1

@@ -127,12 +127,11 @@
         (set! (at ws (+ offStat 1)) sumExp)))))
 
 (defn mlp_loss_sample (targets (Arr F64)) (row Int) (h Int) (classes Int) (ws (Arr F64)) -> F64
-  (let ((offProb (+ h classes))
-        (offStat (+ (+ h classes) (+ classes h)))
+  (let ((offStat (+ (+ h classes) (+ classes h)))
         (mx (at ws offStat))
         (sumExp (at ws (+ offStat 1)))
         (logS (mlp_log_small sumExp))
-        (dot (mlp_dot targets (* row classes) ws offProb classes)))
+        (dot (mlp_dot targets (* row classes) ws h classes)))
     (+ (- mx dot) logS)))
 
 (defn mlp_backward_sample (samples (Arr F64)) (targets (Arr F64)) (row Int)
