@@ -1,0 +1,3 @@
+; Invalid fixture: outer parenthesis is never closed.
+(defn f (x Int) -> Int
+  (+ x 1)

@@ -1,0 +1,24 @@
+; Valid AXIOM M1 parser fixture: exercises most syntax forms.
+(use coll [vec range tuple])
+(use io [println])
+
+(data Option (t)
+  (Some t)
+  None)
+
+(def limit Int 1000)
+
+(module demo
+  (defn main -> Unit (println "ok")))
+
+(defn eval_opt (x (Opt Int)) -> Int
+  (match x
+    ((Some n) (+ n 1))
+    (None 0)))
+
+(defn sum_to (n Int) -> Int
+  (loop ((i 0) (acc 0))
+    (if (= i n) acc (recur (+ i 1) (+ acc i)))))
+
+(defn process (xs (Vec Int)) -> (Vec Int)
+  (for_collect (x xs) (* x x)))

@@ -1,0 +1,2 @@
+; Invalid fixture: fixed-width range, invalid binary digit and bad numeric suffix.
+(+ 200i8 0b102 12abc)

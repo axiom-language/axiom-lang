@@ -1,0 +1,7 @@
+; Valid AXIOM M1 parser fixture: complete factorial program.
+(use io [read_int println])
+
+(defn fact (n Int) -> Int
+  (if (<= n 1) 1 (* n (fact (- n 1)))))
+
+(println (fact (read_int)))

@@ -1,0 +1,3 @@
+; Invalid fixture: if requires exactly three arguments.
+(defn f (x Int) -> Int
+  (if (< x 0) 0))
