@@ -559,8 +559,12 @@ Public Module CLI
         If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
             Console.WriteLine(BuildProjectJson(result))
         ElseIf result.Success Then
-            Console.WriteLine("library build ok: " & result.Project.Name & " (" & result.SourceFiles.Count & " sources, " & result.ExportedFunctions.Count & " API functions)")
-            Console.WriteLine("  dll:     " & result.DllFile)
+            If result.Project IsNot Nothing AndAlso result.Project.IsStaticLibrary Then
+                Console.WriteLine("static library build ok: " & result.Project.Name & " (" & result.SourceFiles.Count & " sources)")
+            Else
+                Console.WriteLine("library build ok: " & result.Project.Name & " (" & result.SourceFiles.Count & " sources, " & result.ExportedFunctions.Count & " API functions)")
+            End If
+            If Not String.IsNullOrEmpty(result.DllFile) Then Console.WriteLine("  dll:     " & result.DllFile)
             Console.WriteLine("  lib:     " & result.StaticLibraryFile)
             Console.WriteLine("  obj:     " & result.ObjectFile)
             Console.WriteLine("  ir:      " & result.IrFile)
@@ -579,7 +583,8 @@ Public Module CLI
         sb.Append("{""ok"":").Append(If(result.Success, "true", "false"))
         Dim projectFile = If(result.Project IsNot Nothing AndAlso result.Project.ProjectFile IsNot Nothing, result.Project.ProjectFile, "")
         sb.Append(",""file"":").Append(JsonDebug.Quote(projectFile))
-        sb.Append(",""mode"":""library""")
+        Dim isStatic = (result.Project IsNot Nothing AndAlso result.Project.IsStaticLibrary)
+        sb.Append(",""mode"":").Append(JsonDebug.Quote(If(isStatic, "staticlibrary", "library")))
         If result.Project IsNot Nothing Then
             sb.Append(",""project"":{")
             sb.Append("""name"":").Append(JsonDebug.Quote(result.Project.Name)).Append(",")

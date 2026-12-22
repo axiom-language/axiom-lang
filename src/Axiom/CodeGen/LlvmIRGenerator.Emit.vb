@@ -96,13 +96,28 @@ Namespace CodeGen
             Return New IRConstant(t, text)
         End Function
 
+        Private Shared Function AxiomStringConstant(text As String) As IRConstant
+            Dim bytes As New List(Of Byte)(Encoding.UTF8.GetBytes(If(text, String.Empty)))
+            bytes.Add(0)
+            Dim sb As New StringBuilder("c""")
+            For Each b As Byte In bytes
+                If b >= 32 AndAlso b <= 126 AndAlso b <> 34 AndAlso b <> 92 Then
+                    sb.Append(ChrW(b))
+                Else
+                    sb.Append("\").Append(b.ToString("X2", CultureInfo.InvariantCulture))
+                End If
+            Next
+            sb.Append("""")
+            Return New IRConstant(IRType.Array(IRType.I8, bytes.Count), sb.ToString())
+        End Function
+
         Private Function GetStringGlobal(text As String) As String
             Dim value = If(text, String.Empty)
             Dim existing As String = Nothing
             If _stringGlobals.TryGetValue(value, existing) Then Return existing
             _stringCounter += 1
             Dim name = "axm_str_" & _stringCounter.ToString(CultureInfo.InvariantCulture)
-            Dim constant = IRConstant.CString(value)
+            Dim constant = AxiomStringConstant(value)
             _module.AddGlobal(New IRGlobalVariable(name, constant.Type, constant, isConstant:=True, linkage:=IRLinkage.Internal, isUnnamedAddr:=True))
             _stringGlobals(value) = name
             Return name
