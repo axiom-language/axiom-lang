@@ -539,6 +539,71 @@ try {
     if (Test-Path $simdDotnetTemp) { Remove-Item $simdDotnetTemp -Recurse -Force }
 }
 
+# 12c. AXIOM BCL CSV static library + AXIOM test project referencing it + VB.NET CSV consumer.
+$bclCsvDir = Join-Path $here "..\bcl\src\Csv"
+$bclCsvProj = Join-Path $bclCsvDir "Csv.axproj"
+$bclCsvBin = Join-Path $bclCsvDir "bin"
+$csvTestDir = Join-Path $here "ProjectSamples\CsvTestAxiom"
+$csvTestProj = Join-Path $csvTestDir "CsvTest.axproj"
+$csvTestBin = Join-Path $csvTestDir "bin"
+$csvConsumerDir = Join-Path $here "ProjectSamples\CsvTestConsumer"
+$csvConsumerProj = Join-Path $csvConsumerDir "CsvTestConsumer.vbproj"
+$csvDotnetTemp = Join-Path $here "tmp_csv_bcl_dotnet"
+try {
+    if (Test-Path $bclCsvBin) { Remove-Item $bclCsvBin -Recurse -Force }
+    if (Test-Path $csvTestBin) { Remove-Item $csvTestBin -Recurse -Force }
+    if (Test-Path (Join-Path $csvConsumerDir "bin")) { Remove-Item (Join-Path $csvConsumerDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $csvConsumerDir "obj")) { Remove-Item (Join-Path $csvConsumerDir "obj") -Recurse -Force }
+    if (Test-Path $csvDotnetTemp) { Remove-Item $csvDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $csvDotnetTemp -Force | Out-Null
+
+    # 1) AXIOM-only BCL CSV static library: .lib only, no DLL and no VB.NET interop module.
+    $r = Invoke-Axc @("build", $bclCsvProj, "--diags=json")
+    Check "BCL CSV static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL CSV build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL CSV sources" ((@($j.sources) -join ",") -eq "csv.axm")
+    Check "BCL CSV outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL CSV emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule) -and -not (Test-Path (Join-Path $bclCsvBin "Axiom.BCL.Csv.dll")) -and -not (Test-Path (Join-Path $bclCsvBin "Axiom.BCL.CsvInterop.vb")))
+    $bclCsvIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL CSV IR exports csv APIs" ($bclCsvIrText -like '*define dso_local ptr @axm_fn_csv_parse*' -and $bclCsvIrText -like '*define dso_local ptr @axm_fn_csv_read_file*' -and $bclCsvIrText -like '*define dso_local ptr @axm_fn_csv_encode*')
+
+    # 2) AXIOM test project references the BCL static library project; emits DLL + VB interop for the consumer.
+    $r = Invoke-Axc @("build", $csvTestProj, "--diags=json")
+    Check "CsvTest AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "CsvTest AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "CsvTest AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "CsvTest exports 9 APIs" (@($j.exports).Count -eq 9)
+    $csvTestIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "CsvTest IR declares referenced BCL functions" ($csvTestIrText -like '*declare ptr @axm_fn_csv_read_file*' -and $csvTestIrText -like '*declare ptr @axm_fn_csv_row_count*')
+    $csvInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "CsvTest VB interop reads BCL-backed APIs" ($csvInteropText -like "*Public Function csv_test_iris_features(path As String, dst As Double(), max_rows As Long) As Long*" -and $csvInteropText -like "*Public Function csv_test_roundtrip(path As String, tmp_path As String) As Boolean*")
+
+    # 3) VB.NET consumer reads demo/bezdekIris.csv through the AXIOM test project API (which uses the CSV BCL).
+    $dotnetExe = (Get-Command dotnet).Source
+    $csvBuild = Invoke-Cmd $dotnetExe @("build", $csvConsumerProj, "-v", "minimal", "--nologo", "-m:1") $here $csvDotnetTemp
+    Check "VB CsvTestConsumer builds" ($csvBuild.ExitCode -eq 0)
+    if ($csvBuild.ExitCode -ne 0) {
+        Write-Host $csvBuild.StdOut
+        Write-Host $csvBuild.StdErr
+    } else {
+        $csvConsumerExe = Join-Path $csvConsumerDir "bin\Debug\net10.0\CsvTestConsumer.exe"
+        Check "VB CsvTestConsumer exe exists" (Test-Path $csvConsumerExe)
+        if (Test-Path $csvConsumerExe) {
+            $csvRun = Invoke-Cmd $csvConsumerExe @() $csvConsumerDir $csvDotnetTemp
+            Check "VB CsvTestConsumer exits 0" ($csvRun.ExitCode -eq 0)
+            Check "VB CsvTestConsumer checks pass" ($csvRun.StdOut -like "*CSV BCL test checks: 36, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $bclCsvBin) { Remove-Item $bclCsvBin -Recurse -Force }
+    if (Test-Path $csvTestBin) { Remove-Item $csvTestBin -Recurse -Force }
+    if (Test-Path (Join-Path $csvConsumerDir "bin")) { Remove-Item (Join-Path $csvConsumerDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $csvConsumerDir "obj")) { Remove-Item (Join-Path $csvConsumerDir "obj") -Recurse -Force }
+    if (Test-Path $csvDotnetTemp) { Remove-Item $csvDotnetTemp -Recurse -Force }
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
