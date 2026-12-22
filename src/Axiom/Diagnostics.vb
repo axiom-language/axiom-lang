@@ -23,7 +23,7 @@ Namespace Syntax
             Me.Offset = offset
         End Sub
 
-        Public Function Equals(other As SourcePosition) As Boolean
+        Public Overloads Function Equals(other As SourcePosition) As Boolean Implements IEquatable(Of SourcePosition).Equals
             Return Line = other.Line AndAlso Column = other.Column AndAlso Offset = other.Offset
         End Function
 
@@ -45,29 +45,29 @@ Namespace Syntax
         Implements IEquatable(Of SourceSpan)
 
         Public ReadOnly Start As SourcePosition
-        Public ReadOnly End As SourcePosition
+        Public ReadOnly EndPosition As SourcePosition
 
         Public Sub New(startPos As SourcePosition, endPos As SourcePosition)
             Me.Start = startPos
-            Me.End = endPos
+            Me.EndPosition = endPos
         End Sub
 
         Public ReadOnly Property IsEmpty As Boolean
             Get
-                Return Start.Offset >= End.Offset
+                Return Start.Offset >= EndPosition.Offset
             End Get
         End Property
 
         Public Shared Function Between(first As SourceSpan, last As SourceSpan) As SourceSpan
-            Return New SourceSpan(first.Start, last.End)
+            Return New SourceSpan(first.Start, last.EndPosition)
         End Function
 
         Public Shared Function FromPosition(pos As SourcePosition) As SourceSpan
             Return New SourceSpan(pos, pos)
         End Function
 
-        Public Function Equals(other As SourceSpan) As Boolean
-            Return Start.Equals(other.Start) AndAlso End.Equals(other.End)
+        Public Overloads Function Equals(other As SourceSpan) As Boolean Implements IEquatable(Of SourceSpan).Equals
+            Return Start.Equals(other.Start) AndAlso EndPosition.Equals(other.EndPosition)
         End Function
 
         Public Overrides Function Equals(obj As Object) As Boolean
@@ -75,11 +75,11 @@ Namespace Syntax
         End Function
 
         Public Overrides Function GetHashCode() As Integer
-            Return HashCode.Combine(Start, End)
+            Return HashCode.Combine(Start, EndPosition)
         End Function
 
         Public Overrides Function ToString() As String
-            Return String.Format(CultureInfo.InvariantCulture, "{0}-{1}", Start, End)
+            Return String.Format(CultureInfo.InvariantCulture, "{0}-{1}", Start, EndPosition)
         End Function
     End Structure
 
@@ -105,13 +105,13 @@ Namespace Syntax
 
         Public ReadOnly Property EndLine As Integer
             Get
-                Return Span.End.Line
+                Return Span.EndPosition.Line
             End Get
         End Property
 
         Public ReadOnly Property EndColumn As Integer
             Get
-                Return Span.End.Column
+                Return Span.EndPosition.Column
             End Get
         End Property
 
@@ -164,11 +164,11 @@ Namespace Syntax
             End Get
         End Property
 
-        Public Sub Error(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing)
+        Public Sub AddError(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing)
             _items.Add(New AxiomDiagnostic(_fileName, code, "error", span, message, hint))
         End Sub
 
-        Public Sub Warning(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing)
+        Public Sub AddWarning(code As String, span As SourceSpan, message As String, Optional hint As String = Nothing)
             _items.Add(New AxiomDiagnostic(_fileName, code, "warning", span, message, hint))
         End Sub
 
@@ -209,7 +209,7 @@ Namespace Syntax
             For Each ch In value
                 Select Case ch
                     Case """"c
-                        sb.Append("\""")
+                        sb.Append("\"c).Append(""""c)
                     Case "\"c
                         sb.Append("\\")
                     Case ChrW(8)

@@ -106,16 +106,6 @@ Namespace Syntax
             Me.MemberKind = memberKind
         End Sub
 
-        Public ReadOnly Property IsKeyword As Boolean
-            Get
-                Return Kind = TokenKind.Keyword
-            End Get
-        End Property
-
-        Public Function IsKeyword(keyword As String) As Boolean
-            Return Kind = TokenKind.Keyword AndAlso String.Equals(Text, keyword, StringComparison.Ordinal)
-        End Function
-
         Public Overrides Function ToString() As String
             Return String.Format(CultureInfo.InvariantCulture, "{0}({1}) @ {2}", Kind, Text, Span.Start)
         End Function
