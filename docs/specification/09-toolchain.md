@@ -1,0 +1,162 @@
+## 9. Toolchain (Agent-First)
+### 9.1 Structured Diagnostics
+`axc --diags=json` outputs:
+```json
+{
+  "ok": false,
+  "diags": [{
+    "file": "main.axm",
+    "line": 3, "col": 9, "end_line": 3, "end_col": 11,
+    "code": "E1002",
+    "severity": "error",
+    "msg": "type mismatch: expected `F64`, found `Int`",
+    "hint": "integer literals default to `Int`; write `1.0` to get `F64`"
+  }]
+}
+```
+Companion commands:
+- `axc explain E1002`: prints the full explanation of that error code along with a repair plan.
+- `axc --grammar`: exports the complete grammar as JSON (so an agent can "consult the manual" at any time).
+- `axc --fmt`: canonical formatting output (parse → print → parse again; the result must be identical).
+- `axc --ir main.axm [--out main.ll]` (alias `--emit-ir`): lowers the AST to LLVM IR objects and emits textual LLVM IR.
+- `axc build main.axm [--out program.exe] [--ir-out main.ll]`: generates IR, verifies it with LLVM, and compiles/links a native x86-64 executable through `LLVM-C.dll` + `clang`.
+- `axc run main.axm [--out program.exe] [--ir-out main.ll]`: compiles as in `build`, executes the native program, and returns its exit code. Top-level expressions execute in source order; a zero-argument `defn main` is called automatically, and an `Int` return from `main` becomes the process exit code.
+### 9.2 `--safe` Mode
+An optional **trap-elimination** analysis: rejects any expression that could possibly trap (non-constant-index `at`, `div` that could divide by zero, non-exhaustive matches, and the per-function boundary traps in Section 7). Programs that pass `--safe` are **partiality-free**. This provides a nice gradient:
+- Default: traps are allowed, but behavior is fully deterministic.
+- `--safe`: compile-time proof of no traps.
+### 9.3 LLVM Backend (Implemented Subset)
+The current `Axiom.LLVM` backend (in `Axiom.vbproj`, through `VisualStudio.NET5.vbproj`'s LLVM wrapper) parses AXIOM, infers backend types, lowers the AST to `IRModule`/`IRFunction`/`IRInstruction` objects, renders IR text, verifies it via `LLVM-C.dll`, and links an x64 executable with the LLVM toolchain in `C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc\bin` (override with `LLVM_BIN_DIR`/`LLVM_HOME` or `llvmBinDir`).
+Supported today:
+- Types: `Int` (lowered to signed `i64`), `I8/I16/I32/I64`, `U8/U16/U32/U64` (same-width integer storage; operations use signed semantics), `F32`/`F64`, `Bool`, `Char`, `Str`, `Ordering`, `Unit`, caller-provided one-dimensional arrays `(Arr T)` (raw `ptr` buffers; `(Arr F64)` is supported in interop APIs as `Double()`), dynamic vectors `(Vec T)`, optionals `(Opt T)`, results `(Res T E)`, lists `(List T)`, ordered sets `(Set T)`, ordered maps `(Map K V)`, references `(Ref T)`, tuples `(Tuple A B ...)`, first-class function values `(-> A B R)`, opaque standard-library handles (`Dsu`, `(Heap T)`, `(Deque T)`, `(SegTree T)`, `(Fenwick T)`, `Graph`, `Rng`), and fixed-width SIMD vectors `(V2 T)` / `(V4 T)` / `(V8 T)` / `(V16 T)` (lowered to LLVM `<N x T>`; see 9.7).
+- Forms: top-level `defn`, `def`, `use`, `module` (flattened; `use` is accepted for compatibility but names resolve globally), `let`, `if`, `when`, `cond`, `and`/`or` (short-circuit), `loop`/`recur`, `while`, `fn` expressions/closures, `for`/`for_collect` over `(range ...)`, `Vec`, `List`, `Set` and `Map`, collection literals `[...]` / `{...}` / `#{...}`, `match` over built-in `Opt`/`Res`/`List`/tuple/literal/guard patterns, top-level expressions, and zero-argument `main` entry convention.
+- Expressions/builtins: prelude numeric/math helpers (`pow gcd lcm floor ceil trunc round exp log sin cos tan sqrt fma nan? total_cmp cmp wrap+/wrap-/wrap* toI8..toU64 toF64 toF32 toInt even? odd?`), Euclidean `div`/`mod`, `min`/`max`/`abs`/`neg`, chained comparisons, SIMD constructors/splat/load/store/vsel/reductions, the standard library `coll` / `math` / `str` / `io` / `test` / `rand` / `algo` functions (see 9.8), array/vector/map/string/tuple/ref indexing `(at ...)` and `set!` (including chained places), string interpolation via `fmt`, canonical printing `str`/`print`/`println`/`eprint`/`eprintln`/`write`, and SIMD lane extraction `(at vector literal-index)`.
+- Standard-library runtime: an embedded C runtime (`src/Axiom/Runtime/axiom_rt.c`) is compiled with the toolchain `clang.exe` and linked into every executable or library; no external AXIOM runtime library is required.
+Limitations (reported as structured `G0001`/`G0003` diagnostics):
+- `Int` is not yet arbitrary precision (64-bit native); fixed-width overflow traps are not emitted; `Rat`/`toRat`/`parse_rat` and `Int / Int -> Rat` are not implemented.
+- `Bytes`/`bytes`/`read_bytes`, the `arr` constructor (use `(Vec T)` and `vec`; `(Arr T)` remains a raw interop buffer), user-defined `data` declarations/generic type variables, and full HM type inference/name-shadowing/exhaustiveness checks are not yet lowered. Empty or element-type-erased containers (`(vec)`, `(heap)`, `(deque)`, `(fenwick n)`, `[]`, `{}`, `#{}`) need a type annotation or other expected-type context unless noted.
+- `(Arr T)` remains a caller-provided flat buffer with no length/bounds checks; dynamic `Vec`/`Map`/`Set`/handles trap on invalid indexes as specified. `--safe` trap elimination remains roadmap work.
+### 9.4 AXIOM Project Files (`*.axproj`) and VB.NET Interop
+An AXIOM library project is a JSON file (`*.axproj`, vbproj-style metadata) placed in the folder containing its `.axm` sources. Build it with:
+```bash
+axc build MyLib.axproj --diags=json
+```
+Project schema (all keys except `name`/`outputName` have defaults; keys are case-insensitive; comments/trailing commas allowed; a nested `metadata` object may supply `name`/`version`/`description`/`author`):
+```json
+{
+  "name": "MyLib",
+  "version": "1.0.0",
+  "description": "Native math library consumed from VB.NET.",
+  "author": "...",
+  "outputType": "library",
+  "outputName": "MyLib",
+  "outputDirectory": "bin",
+  "rootNamespace": "My.Company.Interop",
+  "interopModule": "MyLibInterop",
+  "interopFile": "bin/MyLibInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "llvmBinDir": null,
+  "sources": { "include": [ "**/*.axm" ], "exclude": [ "bin/**", "obj/**", "ignored/**" ] },
+  "exports": [ "add", "fib" ]
+}
+```
+- **Output type**: currently only `library` (aliases `staticLibrary`/`dll`) is supported. `outputType`, `outputName`, `outputDirectory`, interop settings and metadata are validated (`J0001` invalid JSON, `J0002` invalid metadata, `J0003` no matching sources, `J0004` project I/O failure).
+- **Automatic source discovery (vbproj-like globbing)**: all `.axm` files under the project directory are collected recursively; default include is `**/*.axm`; default excludes are `bin/**`, `obj/**` and the configured output directory; custom `sources.include`/`sources.exclude` (or top-level `exclude`/`excludes`) are supported. Relative paths are sorted deterministically before compilation.
+- **Exports**: by default every top-level `defn` from all project sources is exported; a non-empty `exports` list restricts exports to those function names (unknown names fail with `G0002`). Each exported LLVM function uses `dllexport` linkage with symbol `axm_fn_<mangled-name>`.
+- **Library initialization**: in library mode there is no executable `main`; a private `axm_library_init` runs top-level `def`/expressions once (guarded by a module flag) and is invoked at the entry of each exported API function. Avoid concurrent first calls to the library (initialization is not atomically synchronized).
+- **Build artifacts** in `<outputDirectory>`:
+  - `<outputName>.ll` — LLVM IR text (single module combining all project sources);
+  - `<outputName>.obj` — x86-64 COFF object emitted by `LLVM-C.dll`;
+  - `<outputName>.dll` — native x86-64 DLL linked with `clang -shared`, exporting the API symbols (used by VB.NET P/Invoke);
+  - `<outputName>.lib` — **true static COFF library archive** (`llvm-lib`) containing `<outputName>.obj`; can be statically linked by a native C/C++ program (the DLL import library produced during linking is intentionally replaced by this static archive);
+  - `<InteropModule>.vb` — auto-generated VB.NET P/Invoke module (path from `interopFile`, default `<outputDirectory>/<interopModule>.vb`; disable with `"generateInterop": false`).
+- **Generated VB.NET module**: emits `Namespace Global.<rootNamespace>` (when non-empty) and `Public Module <interopModule>` with `Public Const LibraryFile As String = "<outputName>.dll"`. For each exported AXIOM function it emits a private blittable `DllImport(..., EntryPoint:="<symbol>", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)` raw entry plus a public typed wrapper:
+  - `Int`/`I64`/`U64` → `Long`; `I32`/`U32` → `Integer`; `I16`/`U16` → `Short`; `I8`/`U8` → `SByte`; `F32` → `Single`; `F64` → `Double`; `Unit` → `Sub`;
+  - `Bool` → one-byte `Byte` in the raw ABI and `Boolean` in the public wrapper (`CByte(1)/CByte(0)`, `<> 0`);
+  - `Str` → `IntPtr` in the raw ABI and `String` in the public wrapper using `Marshal.StringToCoTaskMemUTF8` / `Marshal.FreeCoTaskMem` for parameters (null-terminated UTF-8; the callee must not retain the pointer) and `Marshal.PtrToStringUTF8` for returned pointers (null → `Nothing`).
+  Place `<outputName>.dll` next to the .NET assembly or configure a DLL search path. Example generated declaration:
+```vbnet
+<DllImport("MyLib.dll", EntryPoint:="axm_fn_add", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)>
+Private Function __axm_raw_axm_fn_add(a As Long, b As Long) As Long
+End Function
+Public Function add(a As Long, b As Long) As Long
+    Return __axm_raw_axm_fn_add(a, b)
+End Function
+```
+- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures. Interop array parameters `(Arr F64)` / `(Vec F64)` become `Double()` in the generated VB wrapper (pinned with `GCHandle` for the duration of the native call; raw ABI is `IntPtr`).
+### 9.5 Demo: PCA Dimensionality Reduction
+- `demo/PcaAxiom/PcaDemo.axproj` + `demo/PcaAxiom/pca.axm`: AXIOM library implementing generic covariance PCA (feature means, covariance matrix, Jacobi eigendecomposition with Newton-based square root, descending eigenvalue order, explained variance ratios, loadings and scores) over caller-provided `(Arr F64)` buffers. Exported API:
+  `pca_fit(samples (Arr F64), n Int, d Int, k Int, scores (Arr F64), loadings (Arr F64), means (Arr F64), explained (Arr F64), eigenvalues (Arr F64), workspace (Arr F64)) -> Unit`.
+- `demo/VbPcaDemo/VbPcaDemo.vbproj` + `Program.vb`: VB.NET demo referencing the generated `PcaDemoInterop.vb` and `PcaDemo.dll`; reads `demo/bezdekIris.csv` (150 rows, D1..D4 features), calls `PcaDemoInterop.pca_fit`, prints means, eigenvalues, explained-variance contributions (PC1 ≈ 92.46%, PC2 ≈ 5.31%, cumulative 97.77%), loadings, 2D PCA scores (PC1/PC2), and verifies Iris PCA ratios, orthonormal loadings, and score variance identities.
+- Build/run:
+  ```bash
+  axc build demo/PcaAxiom/PcaDemo.axproj
+  dotnet build demo/VbPcaDemo/VbPcaDemo.vbproj
+  demo/VbPcaDemo/bin/Debug/net10.0/VbPcaDemo.exe
+  ```
+### 9.6 Demo: MLP (Multi-Layer Perceptron) Training and Inference
+- `demo/MlpAxiom/MlpDemo.axproj` + `demo/MlpAxiom/mlp.axm`: AXIOM library implementing a fully connected classifier `d → h (ReLU) → classes (softmax)` with deterministic LCG weight initialization, online SGD with softmax cross-entropy gradient, and probability inference. Softmax `exp` and cross-entropy `log` are implemented in AXIOM (range-reduced Taylor series) so the library needs no external math runtime. Exported APIs:
+  - `mlp_init(w1, b1, w2, b2, d, h, classes, seed) -> Unit` (Xavier-like `[-0.7, 0.7)` LCG initialization, zero biases);
+  - `mlp_train_epoch(samples, targets, n, d, h, classes, w1, b1, w2, b2, lr, workspace) -> F64` (one online SGD pass, returns mean cross-entropy loss);
+  - `mlp_predict_proba(samples, n, d, h, classes, w1, b1, w2, b2, probs, workspace) -> Unit` (softmax probabilities `n × classes`).
+  Arrays are caller-allocated flat `(Arr F64)` buffers; `workspace` requires at least `2*h + 2*classes + 2` values (`a1`, logits, probabilities, hidden deltas, max logit, sumExp).
+- `demo/VbMlpDemo/VbMlpDemo.vbproj` + `Program.vb`: VB.NET consumer using the generated `MlpDemoInterop.vb` / `MlpDemo.dll`; reads `demo/bezdekIris.csv`, performs a deterministic stratified 80/20 split (120 train / 30 test), shuffles training rows per epoch, trains a `4 → 10 (ReLU) → 3 (softmax)` MLP for 300 epochs (`lr = 0.05`) through `mlp_train_epoch`, runs inference through `mlp_predict_proba`, prints loss progress, train/test accuracy, test confusion matrix and softmax probability examples, and asserts finite decreasing loss, ≥90% train/test accuracy, valid probabilities summing to 1, and the expected split sizes. Reference run: test accuracy 96.67% (29/30), train accuracy 95.00%.
+- Build/run:
+  ```bash
+  axc build demo/MlpAxiom/MlpDemo.axproj
+  dotnet build demo/VbMlpDemo/VbMlpDemo.vbproj
+  demo/VbMlpDemo/bin/Debug/net10.0/VbMlpDemo.exe
+  ```
+### 9.7 SIMD Vectors (LLVM Backend Extension)
+The LLVM backend implements fixed-width SIMD vectors as LLVM `<N x T>` values so numeric kernels can process 2/4/8/16 lanes per instruction. SIMD is a backend-level extension to the v1.0 library: it introduces **no new syntax** (vector types are ordinary type applications and SIMD operations are prelude calls), so the lexer, parser and canonical formatter are unchanged.
+
+**Vector types**: `(V2 T)`, `(V4 T)`, `(V8 T)`, `(V16 T)` where lane type `T` is one of `F64`, `F32`, `I64`/`U64`, `I32`/`U32`, `I16`/`U16`, `I8`/`U8`, or `Bool` (comparison masks, LLVM `<N x i1>`). Lane types are explicit: mixing scalar and vector operands or different vector types is a compile error (`G0003`); use a splat builtin to broadcast a scalar.
+
+**Prelude builtins (no `use` required)**:
+| Form | Semantics |
+|---|---|
+| `(v2 a b)` `(v4 a b c d)` `(v8 ...)` `(v16 ...)` | Construct a vector from `N` scalar lane values (all same type) |
+| `(v2_splat x)` `(v4_splat x)` `(v8_splat x)` `(v16_splat x)` | Broadcast scalar `x` to all `N` lanes |
+| `(v2_load arr i)` `(v4_load arr i)` `(v8_load arr i)` `(v16_load arr i)` | Load `N` consecutive elements from `(Arr T)`/`(Vec T)` starting at element index `i` (element-aligned vector load; no bounds checks) |
+| `(v2_store arr i v)` `(v4_store arr i v)` `(v8_store arr i v)` `(v16_store arr i v)` | Store vector `v` into `arr[i .. i+N-1]`; returns `Unit` |
+| `+` `-` `*` `/` | Element-wise vector arithmetic with the same rules as scalars (`-` unary allowed; `/` only for F32/F64 lanes) |
+| `neg` `abs` `min` `max` | Element-wise unary/min/max |
+| `(fma a b c)` | Fused multiply-add `a*b+c` (`llvm.fma`), scalar or vector F32/F64 |
+| `(sqrt x)` | IEEE square root (`llvm.sqrt`), scalar or vector F32/F64 |
+| `=` `!=` `<` `<=` `>` `>=` | Exactly two vector operands, element-wise comparison returning mask `(VN Bool)`; F32/F64 use IEEE ordered predicates (NaN makes `< <= > >= =` false and `!=` true) |
+| `(vsel mask a b)` | Lane-wise selection: `mask` lane true selects `a` lane, otherwise `b` lane |
+| `(hsum v)` `(hmax v)` `(hmin v)` | Horizontal reduction to the scalar lane type in lane order `0..N-1` (deterministic left-to-right sequential semantics matching scalar `+`/`min`/`max`) |
+| `(at v i)` | Extract lane `i`; `i` must be an integer literal in `[0, N-1]` (compile error otherwise); works on masks too (`Bool`) |
+| `(toF64 x)` `(toF32 x)` | Explicit lane-wise numeric conversion for scalars or vectors (`F32→F64`, `F64→F32`, integer→float) |
+
+**Limitations and notes**:
+- Vector values are immutable SSA values; `set!` on a vector is a compile error (use `vN_store`).
+- `div`/`mod`, `toInt`, printing vector values, chained vector comparisons, and `(Arr (V... T))` are rejected (`G0001`/`G0003`).
+- Comparisons return masks; combine masks with nested `vsel` (there are no vector logical operators).
+- Exported library APIs cannot expose vector parameters or return values across the C ABI (`G0001`); export `(Arr F64)`/`(Arr F32)` buffers and use `v4_load`/`v4_store` inside the AXIOM function.
+- Loads/stores assume valid element ranges; the backend emits no bounds checks (consistent with existing `Arr` semantics).
+- The backend emits straight IR without optimization passes; LLVM legalizes each vector width to the target (baseline x86-64 SSE2, so `(V4 F64)` lowers to SSE2 register pairs while still executing one vector operation per IR instruction).
+- Example:
+```lisp
+(use io [println])
+(defn dot4 (a (V4 F64)) (b (V4 F64)) -> F64
+  (hsum (* a b)))
+(println (toInt (dot4 (v4 1.0 2.0 3.0 4.0) (v4 5.0 6.0 7.0 8.0))))  ; 70
+; Clamp negative lanes of 4-wide buffers to zero:
+(let ((d (v4_load xs 0))
+      (m (< d (v4_splat 0.0))))
+  (v4_store ys 0 (vsel m (v4_splat 0.0) d)))
+```
+### 9.8 Standard Library (LLVM Backend Implementation)
+The standard library of Section 7 is implemented through a compiled C runtime (`axiom_rt.c`, embedded in `Axiom.vbproj`) plus LLVM lowering in `LlvmIRGenerator.StdLib*.vb` / `LlvmIRGenerator.Closures.vb`. All standard-library names are available unqualified (the backend accepts `use` declarations but resolves names globally). Supported modules/functions:
+
+- **Prelude additions**: `pow` (Int/F32/F64), `gcd`, `lcm`, `floor`, `ceil`, `trunc`, `round` (F64 round is ties-to-even), `exp`, `log`, `sin`, `cos`, `tan`, `sqrt`, `fma`, `nan?`, `total_cmp`, `cmp`, `wrap+`/`wrap-`/`wrap*`, `toI8..toI64`/`toU8..toU64`, `toF64`/`toF32`/`toInt` (with NaN/infinity/range trap for F64→Int), `assert!`, `assert=`, `assert_close!`, `panic`, `str`, `fmt`, constants `pi`, `inf`, `nan`, comparison operators on all comparable types (IEEE for F64, total order for `cmp`), `min`/`max` using total order for floats. `div`/`mod` are Euclidean. Declared operators can be used as values (e.g. `(fold + 0 xs)`, `(sort_by cmp xs)`).
+- **`coll`**: `vec` (0 args with context, or `(vec n x)`), `list`, `set`, `tuple`, `ref`, `len`, `get`, `keys`, `values`, `push!`, `pop!`, `insert!`, `erase!`, `clear!`, `sort!`, `reverse!`, `sort`, `sort_by`, `sort_by_key`, `binary_search`, `lower_bound`, `upper_bound`, `map`, `filter`, `fold`, `fold_right`, `count`, `find`, `zip`, `enumerate`, `range`, `slice`, `append`, `concat`, `flat`, `sum`, `prod`, `index_of`, `contains?`, `min_of`, `max_of`, `prefix_sums`, `accumulate`, `unique`, `group_by`. Collection literals `[a b]`, `{k v}`, `#{...}` construct `Vec`, ordered `Map`, ordered `Set`; `for`/`for_collect` iterate `Vec`, `List`, `Set`, `Map` (Map yields 2-tuples) and `(range ...)`.
+- **`math`**: `isqrt`, `powmod`, `invmod`, `is_prime`, `factorize` (Map Int Int), `sieve`, `ncr`, `npr`, `catalan`, `fib`, `mat`, `matmul`, `matpow`, `transpose`, `identity` (matrices are `(Vec (Vec T))`; matrix arithmetic supports Int and F64 elements).
+- **`str` / `io` / `test` / `rand`**: `str`, `chars`, `split`, `join`, `parse_int`, `parse_f64`, `fmt` (`{}` placeholders, `{{`/`}}` escapes, mismatch traps), `char_at`, `ord`, `chr`, `starts_with?`, `ends_with?`, `find_str`, `trim`, `len`/`slice`/`append` on Str; `read_line`, `read_int`, `read_ints`, `read_all`, `print`, `println`, `write`, `eprint`, `eprintln`, `flush!`; `assert!`, `assert=`, `assert_close!`; `rng` (SplitMix64 seeding + xoshiro256**), `next_int`, `next_f64`, `shuffle!`.
+- **`algo`**: `dsu`, `dsu_find`, `dsu_union`; `heap`, `heap_push!`, `heap_pop!`, `heap_peek`, `heap_len`, `clear!`; `deque`, `push_front!`, `push_back!`, `pop_front!`, `pop_back!`, `len`, `clear!`; `segtree`, `segtree_set!`, `segtree_fold`; `fenwick`, `bit_add!`, `bit_sum` (Int/F64 elements); `graph`, `add_edge!`, `bfs`, `dfs`, `dijkstra`, `bellman_ford`, `floyd`, `topo_sort`, `scc` (directed weighted graph with Int weights; adjacency-matrix backed).
+- **First-class functions**: `fn` expressions/lambdas with capture-by-value closure conversion, indirect calls through function-typed values, top-level functions as values, built-in operators as values; standard-library higher-order functions take and return closures (`map`, `filter`, `fold`, `fold_right`, `sort_by`, `sort_by_key`, `group_by`, `accumulate`, `flat`, `find`, `count`, `segtree`).
+- **Built-in ADTs/patterns**: `(Opt T)` with `Some`/`None`, `(Res T E)` with `Ok`/`Err`, `(List T)` with `Nil`/`Cons`, `Ordering` with `Lt`/`Eq`/`Gt`, tuples, plus `match` for variable/wildcard/literal/tuple/constructor/guard/as patterns over these types; `for` supports irrefutable tuple/as patterns for Map/tuple elements.
+
+Not yet implemented (diagnosed as `G0001`/`G0003`): `Rat`/`toRat`/`parse_rat`/integer exact division, `Bytes`/`bytes`/`read_bytes`, `arr` constructor, user-defined `data` declarations and generic type variables, signed/unsigned range checks in fixed-width conversions and overflow traps, `--safe` analysis, and full exhaustiveness checking of `match` (runtime trap if no clause matches). `(Arr T)` stays a raw caller-provided buffer with no metadata or bounds checks.
