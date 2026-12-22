@@ -726,6 +726,67 @@ try {
     if (Test-Path $stDotnetTemp) { Remove-Item $stDotnetTemp -Recurse -Force }
 }
 
+# 12f. AXIOM BCL Tensor static library (FP64/FP32 TensorFlow-like tensors) + Tensor AXIOM demo + VB.NET tensor tests.
+$bclTnDir = Join-Path $here "..\bcl\src\Tensor"
+$bclTnProj = Join-Path $bclTnDir "Tensor.axproj"
+$bclTnBin = Join-Path $bclTnDir "bin"
+$tnDemoDir = Join-Path $here "..\demo\TensorAxiom"
+$tnDemoProj = Join-Path $tnDemoDir "TensorDemo.axproj"
+$tnDemoBin = Join-Path $tnDemoDir "bin"
+$vbTnDir = Join-Path $here "..\demo\VbTensorDemo"
+$vbTnProj = Join-Path $vbTnDir "VbTensorDemo.vbproj"
+$tensorDotnetTemp = Join-Path $here "tmp_tensor_dotnet"
+try {
+    if (Test-Path $bclTnBin) { Remove-Item $bclTnBin -Recurse -Force }
+    if (Test-Path $tnDemoBin) { Remove-Item $tnDemoBin -Recurse -Force }
+    if (Test-Path (Join-Path $vbTnDir "bin")) { Remove-Item (Join-Path $vbTnDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $vbTnDir "obj")) { Remove-Item (Join-Path $vbTnDir "obj") -Recurse -Force }
+    if (Test-Path $tensorDotnetTemp) { Remove-Item $tensorDotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $tensorDotnetTemp -Force | Out-Null
+
+    # 1) Tensor BCL static library.
+    $r = Invoke-Axc @("build", $bclTnProj, "--diags=json")
+    Check "BCL Tensor static lib build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "BCL Tensor build ok + staticlibrary mode" ($j.ok -eq $true -and $j.mode -eq "staticlibrary")
+    Check "BCL Tensor sources" ((@($j.sources) -join ",") -eq "tensor.axm")
+    Check "BCL Tensor outputs lib/obj/ir exist" ((Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.object) -and (Test-Path $j.outputs.ir))
+    Check "BCL Tensor emits no dll/interop" ([string]::IsNullOrEmpty($j.outputs.dll) -and [string]::IsNullOrEmpty($j.outputs.interopModule))
+    $bclTnIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "BCL Tensor IR exports FP64/FP32 tensor APIs" ($bclTnIrText -like '*define dso_local ptr @axm_fn_tensor_f64_matmul*' -and $bclTnIrText -like '*define dso_local ptr @axm_fn_tensor_f64_softmax*' -and $bclTnIrText -like '*define dso_local ptr @axm_fn_tensor_f32_add*' -and $bclTnIrText -like '*define dso_local ptr @axm_fn_tensor_f32_matmul*')
+
+    # 2) Tensor demo AXIOM project references the Tensor BCL and exposes APIs to VB.NET.
+    $r = Invoke-Axc @("build", $tnDemoProj, "--diags=json")
+    Check "Tensor demo AXIOM project build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "Tensor demo AXIOM project build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "Tensor demo AXIOM project outputs" ((Test-Path $j.outputs.dll) -and (Test-Path $j.outputs.staticLibrary) -and (Test-Path $j.outputs.ir) -and (Test-Path $j.outputs.interopModule))
+    Check "Tensor demo exports 17 APIs" (@($j.exports).Count -eq 17)
+    $tnDemoIrText = [System.IO.File]::ReadAllText($j.outputs.ir)
+    Check "Tensor demo IR declares referenced BCL functions" ($tnDemoIrText -like '*declare ptr @axm_fn_tensor_f64_matmul*' -and $tnDemoIrText -like '*declare ptr @axm_fn_tensor_f64_softmax*' -and $tnDemoIrText -like '*declare ptr @axm_fn_tensor_f32_add*')
+    $tnInteropText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "Tensor demo VB interop APIs" ($tnInteropText -like "*Public Function tensor_demo_selfcheck() As Boolean*" -and $tnInteropText -like "*Public Function tensor_demo_mlp_forward(x As Double(), batch As Long, features As Long, w As Double(), classes As Long, b As Double(), dst As Double(), max_elems As Long) As Long*" -and $tnInteropText -like "*Public Function tensor_demo_at(a As Double(), rows As Long, cols As Long, r As Long, c As Long) As Double*")
+
+    # 3) VB.NET demo exercises FP64/FP32 tensor creation, broadcasting, matmul, reductions, softmax, MLP forward and f32 precision.
+    $dotnetExe = (Get-Command dotnet).Source
+    $tnBuild = Invoke-Cmd $dotnetExe @("build", $vbTnProj, "-v", "minimal", "--nologo", "-m:1") $here $tensorDotnetTemp
+    Check "VB Tensor demo builds" ($tnBuild.ExitCode -eq 0)
+    if ($tnBuild.ExitCode -ne 0) {
+        Write-Host $tnBuild.StdOut
+        Write-Host $tnBuild.StdErr
+    } else {
+        $tnExe = Join-Path $vbTnDir "bin\Debug\net10.0\VbTensorDemo.exe"
+        Check "VB Tensor demo exe exists" (Test-Path $tnExe)
+        if (Test-Path $tnExe) {
+            $tnRun = Invoke-Cmd $tnExe @() $vbTnDir $tensorDotnetTemp
+            Check "VB Tensor demo exits 0" ($tnRun.ExitCode -eq 0)
+            Check "VB Tensor demo checks pass" ($tnRun.StdOut -like "*Tensor BCL demo checks: 255, failures: 0*")
+        }
+    }
+} finally {
+    if (Test-Path $tensorDotnetTemp) { Remove-Item $tensorDotnetTemp -Recurse -Force }
+}
+
 # 13. Demo: AXIOM PCA library project + VB.NET demo consuming bezdekIris.csv and the generated API.
 $demoDir = [System.IO.Path]::GetFullPath((Join-Path $here "..\demo"))
 $pcaProj = Join-Path $demoDir "PcaAxiom\PcaDemo.axproj"
