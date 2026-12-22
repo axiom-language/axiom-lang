@@ -400,48 +400,52 @@ Namespace CodeGen
             Dim currentValue = EmitExpr(ctx, expr.Arguments(0))
             If expr.Arguments.Count = 1 Then
                 If currentType.IsRef Then
-                    Dim ptr = currentValue
-                    Dim word = CallRuntime(ctx, "axm_ref_get", IRType.I64, ptr)
+                    Dim word = CallRuntime(ctx, "axm_ref_get", IRType.I64, currentValue)
                     Return EmitFromWord(ctx, word, currentType.ElementType)
                 End If
                 Fail(expr.Span, DiagnosticCodes.IRTypeMismatch, "at requires an index", Nothing)
             End If
             For k As Integer = 1 To expr.Arguments.Count - 1
-                Dim indexExpr = expr.Arguments(k)
-                Dim idxType = TypeOfExpr(indexExpr)
-                If currentType.IsVector Then
-                    Dim vecIr = currentType.IRType
-                    Dim laneType = currentType.LaneType
-                    Dim lit = DirectCast(indexExpr, IntegerLiteralExprNode)
-                    currentValue = EmitVectorLaneExtract(ctx, currentValue, vecIr, laneType.IRType, CInt(lit.Value))
-                    currentType = laneType
-                    Continue For
-                End If
-                Dim indexValue = EmitExpr(ctx, indexExpr)
-                Dim nextType = StepIndexTypeKnown(currentType, indexExpr, idxType)
-                If currentType.IsVec Then
-                    Dim word = CallRuntime(ctx, "axm_vec_at", IRType.I64, currentValue, indexValue)
-                    currentValue = EmitFromWord(ctx, word, nextType)
-                ElseIf currentType.IsArray Then
-                    Dim ptr = EmitGep(ctx, nextType.IRType, currentValue, indexValue)
-                    currentValue = EmitLoad(ctx, ptr, nextType.IRType)
-                ElseIf currentType.IsStr Then
-                    Dim cp = CallRuntime(ctx, "axm_str_at", IRType.I32, currentValue, indexValue)
-                    currentValue = cp
-                ElseIf currentType.IsMap Then
-                    Dim keyWord = EmitToWord(ctx, indexValue, currentType.ElementType)
-                    Dim word = CallRuntime(ctx, "axm_map_at", IRType.I64, currentValue, keyWord)
-                    currentValue = EmitFromWord(ctx, word, nextType)
-                ElseIf currentType.IsTuple Then
-                    Dim lit = DirectCast(indexExpr, IntegerLiteralExprNode)
-                    Dim word = CallRuntime(ctx, "axm_tuple_get", IRType.I64, currentValue, IRConstant.Int(CInt(lit.Value), 64))
-                    currentValue = EmitFromWord(ctx, word, nextType)
-                Else
-                    Fail(expr.Span, DiagnosticCodes.IRUnsupported, "at is not supported for " & currentType.Describe(), Nothing)
-                End If
-                currentType = nextType
+                Dim stepRes = EmitIndexOnce(ctx, currentValue, currentType, expr.Arguments(k), expr.Span)
+                currentValue = stepRes.Key
+                currentType = stepRes.Value
             Next
             Return currentValue
+        End Function
+
+        Friend Function EmitIndexOnce(ctx As FunctionContext, currentValue As IRValue, currentType As AxType, indexExpr As ExprNode, span As SourceSpan) As KeyValuePair(Of IRValue, AxType)
+            Dim idxType = TypeOfExpr(indexExpr)
+            If currentType.IsVector Then
+                Dim vecIr = currentType.IRType
+                Dim laneType = currentType.LaneType
+                Dim lit = DirectCast(indexExpr, IntegerLiteralExprNode)
+                Dim v = EmitVectorLaneExtract(ctx, currentValue, vecIr, laneType.IRType, CInt(lit.Value))
+                Return New KeyValuePair(Of IRValue, AxType)(v, laneType)
+            End If
+            Dim indexValue = EmitExpr(ctx, indexExpr)
+            Dim nextType = StepIndexTypeKnown(currentType, indexExpr, idxType)
+            Dim result As IRValue
+            If currentType.IsVec Then
+                Dim word = CallRuntime(ctx, "axm_vec_at", IRType.I64, currentValue, indexValue)
+                result = EmitFromWord(ctx, word, nextType)
+            ElseIf currentType.IsArray Then
+                Dim ptr = EmitGep(ctx, nextType.IRType, currentValue, indexValue)
+                result = EmitLoad(ctx, ptr, nextType.IRType)
+            ElseIf currentType.IsStr Then
+                result = CallRuntime(ctx, "axm_str_at", IRType.I32, currentValue, indexValue)
+            ElseIf currentType.IsMap Then
+                Dim keyWord = EmitToWord(ctx, indexValue, currentType.ElementType)
+                Dim word = CallRuntime(ctx, "axm_map_at", IRType.I64, currentValue, keyWord)
+                result = EmitFromWord(ctx, word, nextType)
+            ElseIf currentType.IsTuple Then
+                Dim lit = DirectCast(indexExpr, IntegerLiteralExprNode)
+                Dim word = CallRuntime(ctx, "axm_tuple_get", IRType.I64, currentValue, IRConstant.Int(CInt(lit.Value), 64))
+                result = EmitFromWord(ctx, word, nextType)
+            Else
+                Fail(span, DiagnosticCodes.IRUnsupported, "at is not supported for " & currentType.Describe(), Nothing)
+                result = Nothing
+            End If
+            Return New KeyValuePair(Of IRValue, AxType)(result, nextType)
         End Function
 
         Friend Function StepIndexTypeKnown(baseType As AxType, indexExpr As ExprNode, idxType As AxType) As AxType
@@ -460,15 +464,23 @@ Namespace CodeGen
 
         Friend Function EmitSetExpression(ctx As FunctionContext, expr As SetExprNode) As IRValue
             Dim place = DirectCast(expr.Target, AtPlaceNode)
-            Dim containerType = TypeOfExpr(place.Arguments(0))
+            Dim firstType = TypeOfExpr(place.Arguments(0))
             Dim containerValue = EmitExpr(ctx, place.Arguments(0))
-            If containerType.IsRef Then
+            If firstType.IsRef AndAlso place.Arguments.Count = 1 Then
                 Dim v = EmitExpr(ctx, expr.Value)
-                Dim w = EmitToWord(ctx, v, containerType.ElementType)
+                Dim w = EmitToWord(ctx, v, firstType.ElementType)
                 CallRuntimeVoid(ctx, "axm_ref_set", containerValue, w)
                 Return Nothing
             End If
-            Dim indexExpr = place.Arguments(1)
+            Dim containerType = firstType
+            Dim idx = 1
+            While idx < place.Arguments.Count - 1
+                Dim stepRes = EmitIndexOnce(ctx, containerValue, containerType, place.Arguments(idx), expr.Span)
+                containerValue = stepRes.Key
+                containerType = stepRes.Value
+                idx += 1
+            End While
+            Dim indexExpr = place.Arguments(place.Arguments.Count - 1)
             Dim indexValue = EmitExpr(ctx, indexExpr)
             If containerType.IsArray Then
                 Dim ptr = EmitGep(ctx, containerType.ElementType.IRType, containerValue, indexValue)
