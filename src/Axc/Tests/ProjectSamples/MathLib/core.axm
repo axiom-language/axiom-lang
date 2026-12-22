@@ -1,0 +1,15 @@
+; MathLib project source: core integer APIs.
+(def offset Int 100)
+
+(defn add (a Int) (b Int) -> Int
+  (+ a b))
+
+(defn add_offset (delta Int) -> Int
+  (+ offset delta))
+
+(defn fib (n Int) -> Int
+  (if (<= n 1) n (+ (fib (- n 1)) (fib (- n 2)))))
+
+(defn sum_to (n Int) -> Int
+  (loop ((i 0) (acc 0))
+    (if (= i n) acc (recur (+ i 1) (+ acc i)))))

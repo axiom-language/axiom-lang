@@ -135,23 +135,10 @@ Namespace CodeGen
                 Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile, objTool.ExitCode, ToolFailureText(objTool))
             End If
 
-            ' 2) Archive the object into a static COFF library (.lib) with llvm-lib.exe.
-            Dim llvmLibExe = Path.Combine(llvmBinDir, "llvm-lib.exe")
-            If Not File.Exists(llvmLibExe) Then
-                allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
-                                      "llvm-lib.exe was not found in " & llvmBinDir, "set LLVM_BIN_DIR / llvmBinDir to a full LLVM x64 installation"))
-                Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
-            End If
-            Dim libRun = RunTool(llvmLibExe, New String() {"/nologo", "/out:" & libFile, objFile}, outDir, options.TimeoutMs)
-            If Not libRun.Success Then
-                Dim detail = If(String.IsNullOrWhiteSpace(libRun.ErrorMessage), libRun.StdErr, libRun.ErrorMessage)
-                allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
-                                      "static library creation failed (llvm-lib exit " & libRun.ExitCode & "): " & detail.Trim(),
-                                      "check that llvm-lib.exe can write '" & libFile & "'"))
-                Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile, libRun.ExitCode, detail)
-            End If
-
-            ' 3) Link a native DLL from the object using clang -shared (honors dllexport directives in the object).
+            ' 2) Link a native DLL from the object using clang -shared (honors dllexport directives in the object).
+            '    Note: lld-link may create an import library named <outputName>.lib next to the DLL; the
+            '    static archive is produced from the COFF object afterwards so <outputName>.lib is the
+            '    real static library (<outputName>.obj), not the DLL import library.
             Dim clangExe = Path.Combine(llvmBinDir, "clang.exe")
             If Not File.Exists(clangExe) Then
                 allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
@@ -171,6 +158,22 @@ Namespace CodeGen
                                       "DLL link failed (clang exit " & dllRun.ExitCode & "): " & detail.Trim(),
                                       "verify clang/lld-link and the MSVC CRT are available in " & llvmBinDir))
                 Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile, dllRun.ExitCode, detail)
+            End If
+
+            ' 3) Archive the object into a static COFF library (.lib) with llvm-lib.exe.
+            Dim llvmLibExe = Path.Combine(llvmBinDir, "llvm-lib.exe")
+            If Not File.Exists(llvmLibExe) Then
+                allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
+                                      "llvm-lib.exe was not found in " & llvmBinDir, "set LLVM_BIN_DIR / llvmBinDir to a full LLVM x64 installation"))
+                Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile)
+            End If
+            Dim libRun = RunTool(llvmLibExe, New String() {"/nologo", "/out:" & libFile, objFile}, outDir, options.TimeoutMs)
+            If Not libRun.Success Then
+                Dim detail = If(String.IsNullOrWhiteSpace(libRun.ErrorMessage), libRun.StdErr, libRun.ErrorMessage)
+                allDiags.Add(MakeDiag(project.ProjectFile, DiagnosticCodes.LLVMCompileFailure,
+                                      "static library creation failed (llvm-lib exit " & libRun.ExitCode & "): " & detail.Trim(),
+                                      "check that llvm-lib.exe can write '" & libFile & "'"))
+                Return Failure(project, allDiags, sourceFiles.Select(Function(s) s.RelativePath).ToList(), irResult, outDir, irFile, objFile, libFile, dllFile, interopFile, libRun.ExitCode, detail)
             End If
 
             ' 4) Generate the VB.NET marshal interop module.

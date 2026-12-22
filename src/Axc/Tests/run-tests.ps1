@@ -62,6 +62,31 @@ function Invoke-Axc([string[]]$CliArgs) {
     }
 }
 
+function Invoke-Cmd([string]$FileName, [string[]]$Arguments, [string]$WorkDir, [string]$TempDir) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = (($Arguments | ForEach-Object { Quote-Arg $_ }) -join " ")
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $WorkDir
+    $psi.EnvironmentVariables["TEMP"] = $TempDir
+    $psi.EnvironmentVariables["TMP"] = $TempDir
+    $psi.EnvironmentVariables["MSBUILDNOINPROCNODE"] = "1"
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        StdOut = $stdout
+        StdErr = $stderr
+    }
+}
+
 function Convert-Json([string]$Text) {
     return ($Text.Trim() | ConvertFrom-Json)
 }
@@ -282,7 +307,94 @@ Check "slash diags ok true" ($j.ok -eq $true)
 
 $r = Invoke-Axc @("--version")
 Check "version exit 0" ($r.ExitCode -eq 0)
-Check "version text" ($r.StdOut -like "*axc 0.2.0*")
+Check "version text" ($r.StdOut -like "*axc 0.3.0*")
+
+# 12. AXIOM project files (*.axproj): multi-file library build, static lib, DLL, VB interop.
+$mathProjDir = Join-Path $here "ProjectSamples\MathLib"
+$mathProj = Join-Path $mathProjDir "MathLib.axproj"
+$consumerDir = Join-Path $here "ProjectSamples\InteropConsumer"
+$consumerProj = Join-Path $consumerDir "InteropConsumer.vbproj"
+$mathBin = Join-Path $mathProjDir "bin"
+$badProjDir = Join-Path $here "tmp_axproj_bad"
+$emptyProjDir = Join-Path $here "tmp_axproj_empty"
+$dotnetTemp = Join-Path $here "tmp_dotnet_build"
+
+try {
+    if (Test-Path $mathBin) { Remove-Item $mathBin -Recurse -Force }
+    if (Test-Path $consumerDir\bin) { Remove-Item (Join-Path $consumerDir "bin") -Recurse -Force }
+    if (Test-Path $consumerDir\obj) { Remove-Item (Join-Path $consumerDir "obj") -Recurse -Force }
+    if (Test-Path $dotnetTemp) { Remove-Item $dotnetTemp -Recurse -Force }
+    New-Item -ItemType Directory -Path $dotnetTemp -Force | Out-Null
+
+    $r = Invoke-Axc @("build", $mathProj, "--diags=json")
+    Check "axproj build exit 0" ($r.ExitCode -eq 0)
+    $j = Convert-Json $r.StdOut
+    Check "axproj build ok" ($j.ok -eq $true -and $j.mode -eq "library")
+    Check "axproj sources recursive/excluded" ((@($j.sources) -join ",") -eq "core.axm,extra.axm,text.axm")
+    Check "axproj project metadata in json" ($j.project.name -eq "MathLib" -and $j.project.version -eq "1.0.0")
+    Check "axproj dll exists" (Test-Path $j.outputs.dll)
+    Check "axproj static lib exists" (Test-Path $j.outputs.staticLibrary)
+    Check "axproj obj exists" (Test-Path $j.outputs.object)
+    Check "axproj ir exists" (Test-Path $j.outputs.ir)
+    Check "axproj interop module exists" (Test-Path $j.outputs.interopModule)
+
+    $exportNames = @($j.exports | ForEach-Object { $_.name })
+    Check "axproj exports filter keeps listed APIs" (($exportNames -contains "add") -and ($exportNames -contains "toggle") -and ($exportNames -contains "describe"))
+    Check "axproj exports filter excludes hidden/both" (-not ($exportNames -contains "hidden_twice") -and -not ($exportNames -contains "both"))
+    $addExport = @($j.exports | Where-Object { $_.name -eq "add" })[0]
+    Check "axproj export symbol/signature" ($addExport.symbol -eq "axm_fn_add" -and $addExport.returnType -eq "Int64" -and @($addExport.parameters).Count -eq 2)
+
+    $interopText = [System.IO.File]::ReadAllText($j.outputs.interopModule)
+    Check "interop namespace is global rooted" ($interopText -like "*Namespace Global.Axiom.Test.Interop*")
+    Check "interop module declaration" ($interopText -like "*Public Module MathLibInterop*")
+    Check "interop DllImport entrypoint" ($interopText -like '*<DllImport("MathLib.dll", EntryPoint:="axm_fn_add"*CallingConvention:=CallingConvention.Cdecl*')
+    Check "interop public wrapper" ($interopText -like "*Public Function add(a As Long, b As Long) As Long*")
+    Check "interop string marshaling" ($interopText -like "*Marshal.StringToCoTaskMemUTF8*" -and $interopText -like "*Marshal.PtrToStringUTF8*")
+    Check "interop boolean marshaling" ($interopText -like "*CByte(1)*" -and $interopText -like "*<> 0*")
+
+    # Build and run the VB.NET consumer that P/Invokes the generated DLL through the generated module.
+    $dotnetExe = (Get-Command dotnet).Source
+    $dotnetBuild = Invoke-Cmd $dotnetExe @("build", $consumerProj, "-v", "minimal", "--nologo", "-m:1") $here $dotnetTemp
+    Check "VB interop consumer builds" ($dotnetBuild.ExitCode -eq 0)
+    if ($dotnetBuild.ExitCode -ne 0) {
+        Write-Host $dotnetBuild.StdOut
+        Write-Host $dotnetBuild.StdErr
+    } else {
+        $consumerExe = Join-Path $consumerDir "bin\Debug\net10.0\InteropConsumer.exe"
+        Check "VB interop consumer exe exists" (Test-Path $consumerExe)
+        if (Test-Path $consumerExe) {
+            $runConsumer = Invoke-Cmd $consumerExe @() $consumerDir $dotnetTemp
+            Check "VB interop consumer exits 0" ($runConsumer.ExitCode -eq 0)
+            Check "VB interop calls succeed" ($runConsumer.StdOut -like "*interop checks: 17, failures: 0*")
+        }
+    }
+
+    # Project metadata/source diagnostics.
+    New-Item -ItemType Directory -Path $badProjDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $emptyProjDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $badProjDir "Bad.axproj"), '{"name":"Bad","outputType":"executable"}')
+    [System.IO.File]::WriteAllText((Join-Path $emptyProjDir "Empty.axproj"), '{"name":"Empty","outputType":"library"}')
+
+    $r = Invoke-Axc @("build", (Join-Path $badProjDir "Bad.axproj"), "--diags=json")
+    Check "bad axproj outputType exit 1" ($r.ExitCode -eq 1)
+    $j = Convert-Json $r.StdOut
+    Check "bad axproj reports J0002" ((Get-Codes $j) -contains "J0002")
+
+    $r = Invoke-Axc @("build", (Join-Path $emptyProjDir "Empty.axproj"), "--diags=json")
+    Check "empty axproj exit 1" ($r.ExitCode -eq 1)
+    $j = Convert-Json $r.StdOut
+    Check "empty axproj reports J0003" ((Get-Codes $j) -contains "J0003")
+
+    $r = Invoke-Axc @("explain", "J0002")
+    Check "explain J0002" ($r.ExitCode -eq 0 -and $r.StdOut -like "*axproj*")
+} finally {
+    if (Test-Path $mathBin) { Remove-Item $mathBin -Recurse -Force }
+    if (Test-Path (Join-Path $consumerDir "bin")) { Remove-Item (Join-Path $consumerDir "bin") -Recurse -Force }
+    if (Test-Path (Join-Path $consumerDir "obj")) { Remove-Item (Join-Path $consumerDir "obj") -Recurse -Force }
+    if (Test-Path $badProjDir) { Remove-Item $badProjDir -Recurse -Force }
+    if (Test-Path $emptyProjDir) { Remove-Item $emptyProjDir -Recurse -Force }
+    if (Test-Path $dotnetTemp) { Remove-Item $dotnetTemp -Recurse -Force }
+}
 
 Write-Host ("checks: " + $script:checks + ", failures: " + $script:failures)
 if ($script:failures -gt 0) {

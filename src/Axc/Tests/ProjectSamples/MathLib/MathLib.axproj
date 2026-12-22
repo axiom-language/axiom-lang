@@ -1,0 +1,30 @@
+{
+  "$schema": "https://axiom-lang.local/schema/axproj-1.0.json",
+  "name": "MathLib",
+  "version": "1.0.0",
+  "description": "Sample AXIOM native library consumed from VB.NET through generated P/Invoke interop.",
+  "author": "AXIOM test suite",
+  "outputType": "library",
+  "outputName": "MathLib",
+  "outputDirectory": "bin",
+  "rootNamespace": "Axiom.Test.Interop",
+  "interopModule": "MathLibInterop",
+  "interopFile": "bin/MathLibInterop.vb",
+  "sources": {
+    "include": [ "**/*.axm" ],
+    "exclude": [ "bin/**", "obj/**", "ignored/**" ]
+  },
+  "exports": [
+    "add",
+    "add_offset",
+    "fib",
+    "sum_to",
+    "double_add",
+    "div_euclid",
+    "mod_euclid",
+    "scaled",
+    "describe",
+    "ignore_str",
+    "toggle"
+  ]
+}

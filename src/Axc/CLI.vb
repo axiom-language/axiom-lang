@@ -368,7 +368,7 @@ Public Module CLI
     <Description("Print the axc version and current compiler stage.")>
     <Usage("axc --version")>
     Public Function VersionCommand(args As CommandLine) As Integer
-        Console.WriteLine("axc 0.2.0 (AXIOM parser + LLVM x64 backend: LLVM-C.dll/clang)")
+        Console.WriteLine("axc 0.3.0 (AXIOM parser + LLVM x64 backend + axproj library projects/VB interop)")
         Return 0
     End Function
 
@@ -468,7 +468,17 @@ Public Module CLI
         Dim file = cliArgs.FirstFile()
         If String.IsNullOrWhiteSpace(file) Then
             Return EmitCliError(cliArgs.OutputFormat, "<command-line>", "C0001", "missing input file",
-                                "usage: axc " & mode & " <file.axm>")
+                                "usage: axc " & mode & " <file.axm|file.axproj>")
+        End If
+
+        If String.Equals(mode, "build", StringComparison.OrdinalIgnoreCase) AndAlso
+           String.Equals(System.IO.Path.GetExtension(file), ".axproj", StringComparison.OrdinalIgnoreCase) Then
+            Return RunProjectLibraryBuild(cliArgs, file)
+        End If
+        If String.Equals(mode, "run", StringComparison.OrdinalIgnoreCase) AndAlso
+           String.Equals(System.IO.Path.GetExtension(file), ".axproj", StringComparison.OrdinalIgnoreCase) Then
+            Return EmitCliError(cliArgs.OutputFormat, file, "C0001", "project libraries cannot be executed directly",
+                                "use 'axc build <project.axproj>' to produce the native DLL/.lib and VB.NET interop module")
         End If
 
         Dim source As String = Nothing
@@ -542,6 +552,80 @@ Public Module CLI
             End If
             Return 1
         End Try
+    End Function
+
+    Private Function RunProjectLibraryBuild(cliArgs As CliArgumentSet, projectFile As String) As Integer
+        Dim result = AxiomProjectCompiler.CompileProject(projectFile)
+        If String.Equals(cliArgs.OutputFormat, "json", StringComparison.OrdinalIgnoreCase) Then
+            Console.WriteLine(BuildProjectJson(result))
+        ElseIf result.Success Then
+            Console.WriteLine("library build ok: " & result.Project.Name & " (" & result.SourceFiles.Count & " sources, " & result.ExportedFunctions.Count & " API functions)")
+            Console.WriteLine("  dll:     " & result.DllFile)
+            Console.WriteLine("  lib:     " & result.StaticLibraryFile)
+            Console.WriteLine("  obj:     " & result.ObjectFile)
+            Console.WriteLine("  ir:      " & result.IrFile)
+            If Not String.IsNullOrEmpty(result.InteropFile) Then Console.WriteLine("  interop: " & result.InteropFile)
+        Else
+            For Each d In result.Diagnostics
+                Console.Error.WriteLine(d.ToString())
+            Next
+        End If
+        If result.Success Then Return 0
+        Return 1
+    End Function
+
+    Private Function BuildProjectJson(result As AxiomProjectBuildResult) As String
+        Dim sb As New System.Text.StringBuilder()
+        sb.Append("{""ok"":").Append(If(result.Success, "true", "false"))
+        Dim projectFile = If(result.Project IsNot Nothing AndAlso result.Project.ProjectFile IsNot Nothing, result.Project.ProjectFile, "")
+        sb.Append(",""file"":").Append(JsonDebug.Quote(projectFile))
+        sb.Append(",""mode"":""library""")
+        If result.Project IsNot Nothing Then
+            sb.Append(",""project"":{")
+            sb.Append("""name"":").Append(JsonDebug.Quote(result.Project.Name)).Append(",")
+            sb.Append("""version"":").Append(JsonDebug.Quote(result.Project.Version)).Append(",")
+            sb.Append("""description"":").Append(JsonDebug.Quote(result.Project.Description)).Append(",")
+            sb.Append("""author"":").Append(JsonDebug.Quote(result.Project.Author)).Append(",")
+            sb.Append("""outputType"":").Append(JsonDebug.Quote(result.Project.OutputType))
+            sb.Append("}")
+        End If
+        sb.Append(",""sources"":[")
+        If result.SourceFiles IsNot Nothing Then
+            For i As Integer = 0 To result.SourceFiles.Count - 1
+                If i > 0 Then sb.Append(",")
+                sb.Append(JsonDebug.Quote(result.SourceFiles(i)))
+            Next
+        End If
+        sb.Append("]")
+        sb.Append(",""outputs"":{")
+        sb.Append("""ir"":").Append(JsonDebug.Quote(If(result.IrFile, ""))).Append(",")
+        sb.Append("""object"":").Append(JsonDebug.Quote(If(result.ObjectFile, ""))).Append(",")
+        sb.Append("""staticLibrary"":").Append(JsonDebug.Quote(If(result.StaticLibraryFile, ""))).Append(",")
+        sb.Append("""dll"":").Append(JsonDebug.Quote(If(result.DllFile, ""))).Append(",")
+        sb.Append("""interopModule"":").Append(JsonDebug.Quote(If(result.InteropFile, "")))
+        sb.Append("}")
+        sb.Append(",""exports"":[")
+        If result.ExportedFunctions IsNot Nothing Then
+            For i As Integer = 0 To result.ExportedFunctions.Count - 1
+                If i > 0 Then sb.Append(",")
+                Dim fn = result.ExportedFunctions(i)
+                sb.Append("{""name"":").Append(JsonDebug.Quote(fn.Name))
+                sb.Append(",""symbol"":").Append(JsonDebug.Quote(fn.SymbolName))
+                sb.Append(",""returnType"":").Append(JsonDebug.Quote(fn.ReturnType.ToString()))
+                sb.Append(",""parameters"":[")
+                For j As Integer = 0 To fn.Parameters.Count - 1
+                    If j > 0 Then sb.Append(",")
+                    Dim p = fn.Parameters(j)
+                    sb.Append("{""name"":").Append(JsonDebug.Quote(p.Name))
+                    sb.Append(",""type"":").Append(JsonDebug.Quote(p.Type.ToString())).Append("}")
+                Next
+                sb.Append("]}")
+            Next
+        End If
+        sb.Append("]")
+        sb.Append(",""diags"":").Append(JsonDebug.DiagnosticsArray(result.Diagnostics))
+        sb.Append("}")
+        Return sb.ToString()
     End Function
 
     Private Sub WriteBuildFailure(format As String, file As String, buildResult As AxiomBuildResult, mode As String)

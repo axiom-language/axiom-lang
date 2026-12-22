@@ -86,7 +86,7 @@ Public NotInheritable Class VbInteropGenerator
         sb.AppendLine()
 
         If indent > 0 Then
-            AppendLine(sb, 0, "Namespace " & project.RootNamespace)
+            AppendLine(sb, 0, "Namespace Global." & project.RootNamespace)
         End If
 
         AppendLine(sb, indent, "''' <summary>")
@@ -136,10 +136,10 @@ Public NotInheritable Class VbInteropGenerator
         AppendLine(sb, baseIndent, "<DllImport(""" & EscapeVbString(project.GetDllFileName()) & """, EntryPoint:=""" & EscapeVbString(fn.SymbolName) & """, CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)>")
         Dim rawParamList = String.Join(", ", publicParams.Select(Function(p, idx) paramNames(idx) & " As " & VbRawType(p.Type)))
         If fn.ReturnType = AxiomApiType.Void Then
-            AppendLine(sb, baseIndent, "Private Shared Sub " & rawName & "(" & rawParamList & ")")
+            AppendLine(sb, baseIndent, "Private Sub " & rawName & "(" & rawParamList & ")")
             AppendLine(sb, baseIndent, "End Sub")
         Else
-            AppendLine(sb, baseIndent, "Private Shared Function " & rawName & "(" & rawParamList & ") As " & VbRawType(fn.ReturnType))
+            AppendLine(sb, baseIndent, "Private Function " & rawName & "(" & rawParamList & ") As " & VbRawType(fn.ReturnType))
             AppendLine(sb, baseIndent, "End Function")
         End If
         sb.AppendLine()
@@ -153,9 +153,9 @@ Public NotInheritable Class VbInteropGenerator
         Dim publicParamDecls = String.Join(", ", publicParams.Select(Function(p, idx) paramNames(idx) & " As " & VbPublicType(p.Type)))
         Dim publicSignature As String
         If fn.ReturnType = AxiomApiType.Void Then
-            publicSignature = "Public Shared Sub " & publicName & "(" & publicParamDecls & ")"
+            publicSignature = "Public Sub " & publicName & "(" & publicParamDecls & ")"
         Else
-            publicSignature = "Public Shared Function " & publicName & "(" & publicParamDecls & ") As " & VbPublicType(fn.ReturnType)
+            publicSignature = "Public Function " & publicName & "(" & publicParamDecls & ") As " & VbPublicType(fn.ReturnType)
         End If
         AppendLine(sb, baseIndent, publicSignature)
 

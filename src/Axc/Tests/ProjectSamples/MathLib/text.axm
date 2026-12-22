@@ -1,0 +1,15 @@
+; MathLib project source: string and boolean APIs for marshaling tests.
+(defn describe (x Int) -> Str
+  (cond
+    ((< x 0) "neg")
+    ((= x 0) "zero")
+    (else "pos")))
+
+(defn ignore_str (s Str) -> Int
+  7)
+
+(defn toggle (b Bool) -> Bool
+  (not b))
+
+(defn both (a Bool) (b Bool) -> Bool
+  (and a b))

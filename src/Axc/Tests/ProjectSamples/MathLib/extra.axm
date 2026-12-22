@@ -1,0 +1,15 @@
+; MathLib project source: cross-file calls, Euclidean division and F64 conversion.
+(defn hidden_twice (x Int) -> Int
+  (* x 2))
+
+(defn double_add (a Int) (b Int) -> Int
+  (+ (hidden_twice (add a b)) 0))
+
+(defn div_euclid (a Int) (b Int) -> Int
+  (div a b))
+
+(defn mod_euclid (a Int) (b Int) -> Int
+  (mod a b))
+
+(defn scaled (x F64) -> Int
+  (toInt (* x 2.5)))

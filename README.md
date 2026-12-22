@@ -660,6 +660,55 @@ Limitations (reported as structured `G0001`/`G0003` diagnostics):
 - `Int` is not yet arbitrary precision (64-bit native); `Rat`, `F64` printing, `pow`, `sqrt`/transcendentals, and fixed-width overflow traps are not implemented.
 - `data`/constructors/`match`, closures/`fn` expressions, `Vec`/`Map`/`Set`/`Ref`/collections, `at`/`set!`, `for_collect`, and most collection/string standard-library functions are not yet lowered; `data` declarations are explicitly rejected with `G0001`.
 - Full HM type inference, name/shadowing checks, exhaustiveness checks, and `--safe` trap elimination remain roadmap work; the backend performs its own expression-level type checking.
+### 9.4 AXIOM Project Files (`*.axproj`) and VB.NET Interop
+An AXIOM library project is a JSON file (`*.axproj`, vbproj-style metadata) placed in the folder containing its `.axm` sources. Build it with:
+```bash
+axc build MyLib.axproj --diags=json
+```
+Project schema (all keys except `name`/`outputName` have defaults; keys are case-insensitive; comments/trailing commas allowed; a nested `metadata` object may supply `name`/`version`/`description`/`author`):
+```json
+{
+  "name": "MyLib",
+  "version": "1.0.0",
+  "description": "Native math library consumed from VB.NET.",
+  "author": "...",
+  "outputType": "library",
+  "outputName": "MyLib",
+  "outputDirectory": "bin",
+  "rootNamespace": "My.Company.Interop",
+  "interopModule": "MyLibInterop",
+  "interopFile": "bin/MyLibInterop.vb",
+  "generateInterop": true,
+  "targetTriple": "x86_64-pc-windows-msvc",
+  "llvmBinDir": null,
+  "sources": { "include": [ "**/*.axm" ], "exclude": [ "bin/**", "obj/**", "ignored/**" ] },
+  "exports": [ "add", "fib" ]
+}
+```
+- **Output type**: currently only `library` (aliases `staticLibrary`/`dll`) is supported. `outputType`, `outputName`, `outputDirectory`, interop settings and metadata are validated (`J0001` invalid JSON, `J0002` invalid metadata, `J0003` no matching sources, `J0004` project I/O failure).
+- **Automatic source discovery (vbproj-like globbing)**: all `.axm` files under the project directory are collected recursively; default include is `**/*.axm`; default excludes are `bin/**`, `obj/**` and the configured output directory; custom `sources.include`/`sources.exclude` (or top-level `exclude`/`excludes`) are supported. Relative paths are sorted deterministically before compilation.
+- **Exports**: by default every top-level `defn` from all project sources is exported; a non-empty `exports` list restricts exports to those function names (unknown names fail with `G0002`). Each exported LLVM function uses `dllexport` linkage with symbol `axm_fn_<mangled-name>`.
+- **Library initialization**: in library mode there is no executable `main`; a private `axm_library_init` runs top-level `def`/expressions once (guarded by a module flag) and is invoked at the entry of each exported API function. Avoid concurrent first calls to the library (initialization is not atomically synchronized).
+- **Build artifacts** in `<outputDirectory>`:
+  - `<outputName>.ll` — LLVM IR text (single module combining all project sources);
+  - `<outputName>.obj` — x86-64 COFF object emitted by `LLVM-C.dll`;
+  - `<outputName>.dll` — native x86-64 DLL linked with `clang -shared`, exporting the API symbols (used by VB.NET P/Invoke);
+  - `<outputName>.lib` — **true static COFF library archive** (`llvm-lib`) containing `<outputName>.obj`; can be statically linked by a native C/C++ program (the DLL import library produced during linking is intentionally replaced by this static archive);
+  - `<InteropModule>.vb` — auto-generated VB.NET P/Invoke module (path from `interopFile`, default `<outputDirectory>/<interopModule>.vb`; disable with `"generateInterop": false`).
+- **Generated VB.NET module**: emits `Namespace Global.<rootNamespace>` (when non-empty) and `Public Module <interopModule>` with `Public Const LibraryFile As String = "<outputName>.dll"`. For each exported AXIOM function it emits a private blittable `DllImport(..., EntryPoint:="<symbol>", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)` raw entry plus a public typed wrapper:
+  - `Int`/`I64`/`U64` → `Long`; `I32`/`U32` → `Integer`; `I16`/`U16` → `Short`; `I8`/`U8` → `SByte`; `F32` → `Single`; `F64` → `Double`; `Unit` → `Sub`;
+  - `Bool` → one-byte `Byte` in the raw ABI and `Boolean` in the public wrapper (`CByte(1)/CByte(0)`, `<> 0`);
+  - `Str` → `IntPtr` in the raw ABI and `String` in the public wrapper using `Marshal.StringToCoTaskMemUTF8` / `Marshal.FreeCoTaskMem` for parameters (null-terminated UTF-8; the callee must not retain the pointer) and `Marshal.PtrToStringUTF8` for returned pointers (null → `Nothing`).
+  Place `<outputName>.dll` next to the .NET assembly or configure a DLL search path. Example generated declaration:
+```vbnet
+<DllImport("MyLib.dll", EntryPoint:="axm_fn_add", CallingConvention:=CallingConvention.Cdecl, ExactSpelling:=True)>
+Private Function __axm_raw_axm_fn_add(a As Long, b As Long) As Long
+End Function
+Public Function add(a As Long, b As Long) As Long
+    Return __axm_raw_axm_fn_add(a, b)
+End Function
+```
+- **CLI JSON result**: `axc build MyLib.axproj --diags=json` returns `{"ok":true,"mode":"library","project":{...},"sources":[...],"outputs":{"ir":"...","object":"...","staticLibrary":"...","dll":"...","interopModule":"..."},"exports":[{"name":"add","symbol":"axm_fn_add","returnType":"Int64","parameters":[{"name":"a","type":"Int64"},...]}],"diags":[]}`; the same subset/limitations of Section 9.3 apply to exported native function signatures.
 ---
 ## 10. Compiler Implementation Roadmap
 | Stage | Content | Deliverable |
